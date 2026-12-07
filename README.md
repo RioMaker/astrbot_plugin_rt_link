@@ -71,12 +71,19 @@ AI v2 单谱 Rating 以固定 AI 定数为上限，全良达到该定数，综�
 | `default_server` | 菌菌绑定时的默认服务器 | `cn` |
 | `request_timeout` | 成绩接口请求超时，单位为秒 | `30` |
 | `sync_ttl` | 账号成绩缓存有效期，单位为秒 | `300` |
+| `auto_sync_enabled` | 启用后台自动同步成绩和 Rating | `false` |
+| `auto_sync_frequency` | 自动同步频率，可选每天、每周、每月 | 每天 |
+| `auto_sync_time` | 自动同步时间，使用北京时间 `HH:MM` | `04:00` |
+| `auto_sync_weekday` | 同步星期，仅在每周同步时使用 | 周一 |
+| `auto_sync_month_day` | 同步日，仅在每月同步时使用，填写 `1`–`31` | `1` |
 | `ai_query_limit_per_message` | AI 每条消息的 RTLink 查询次数上限，`0` 停用 AI 查询 | `2` |
 | `storage_quota_mb` | 每个来源的本地存储告警配额，单位为 MiB | `256` |
 | `storage_warn_ratio` | 存储告警比例 | `0.8` |
 | `chart_library_auto_install` | 后台安装公共 TJA 分析库 | `true` |
 | `chart_library_download_url` | 公共谱面库 HTTPS 镜像地址 | 留空时从插件安装 |
 | `chart_library_quota_mb` | 公共谱面库配额，单位为 MiB，包含旧版及暂存文件 | `512` |
+
+在 **AstrBot WebUI → 插件 → rt_link → 插件配置** 打开「启用成绩自动同步」并保存。定时任务会逐个同步已绑定的菌菌和 Sakura 账号，包含可可子的独立绑定。比如每周一 04:00，或者每月 31 日 04:00。当月没有设定日期时，会在月末执行。AstrBot 重启后从下一次计划时间执行。同步结果可在账号管理页查看，各来源的成功和失败数会写入插件日志。
 
 配置定义见 [_conf_schema.json](_conf_schema.json)。API Key 和 Token 保存在服务端绑定存储中；报表、AI 查询与管理页响应均使用脱敏后的玩家资料。菌菌与 Sakura 的上游协议另见 [菌菌 API 快照](docs/kinoko-api/README.md)和 [Sakura API 快照](docs/sakura-api/README.md)。
 

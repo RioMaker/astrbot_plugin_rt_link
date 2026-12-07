@@ -178,6 +178,43 @@ class MultiSourceService:
         if name not in self.PLAYER_METHODS:
             raise AttributeError(name)
 
+    async def sync_bound_scores(self, stop: asyncio.Event, logger):
+        """Refresh all bound sources using the same user locks as manual sync."""
+        for source, service in self.services.items():
+            if stop.is_set():
+                return
+            label = SOURCE_NAMES[source]
+            try:
+                owners = tuple(await service.store.load())
+            except Exception:  # noqa: BLE001 -- one store failure must not block other sources
+                logger.warning(f"rt_link：{label} 自动同步无法读取绑定列表。")
+                continue
+
+            succeeded = failed = 0
+            for owner in owners:
+                if stop.is_set():
+                    break
+                async with self._users[owner]:
+                    if stop.is_set():
+                        break
+                    try:
+                        binding = await service._binding(owner)
+                        if stop.is_set():
+                            break
+                        if not binding:
+                            continue
+                        ok, _ = await service.force_update(owner)
+                    except Exception:  # noqa: BLE001 -- isolate provider and storage failures per account
+                        ok = False
+                    if ok:
+                        succeeded += 1
+                    else:
+                        failed += 1
+
+            # Provider errors can contain credential-bearing request details.
+            log = logger.warning if failed else logger.info
+            log(f"rt_link：{label} 自动同步成绩，成功 {succeeded}，失败 {failed}。")
+
         async def routed(qq, *args, **kwargs):
             # 一次操作只使用开始时选定的服务；切换/解绑/同用户同步排队。
             # 等待中的并发查询会复用前一次同步写入的 TTL 缓存。

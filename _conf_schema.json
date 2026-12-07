@@ -23,6 +23,38 @@
     "hint": "建议 300~3600",
     "default": 300
   },
+  "auto_sync_enabled": {
+    "description": "启用成绩自动同步",
+    "type": "bool",
+    "hint": "按计划在后台同步所有已绑定的菌菌和 Sakura 账号，包括已绑定的可可子账号。",
+    "default": false
+  },
+  "auto_sync_frequency": {
+    "description": "自动同步频率",
+    "type": "string",
+    "options": ["daily", "weekly", "monthly"],
+    "labels": ["每天", "每周", "每月"],
+    "default": "daily"
+  },
+  "auto_sync_time": {
+    "description": "自动同步时间（北京时间）",
+    "type": "string",
+    "hint": "使用 24 小时制 HH:MM，例如 04:30。",
+    "default": "04:00"
+  },
+  "auto_sync_weekday": {
+    "description": "每周同步日",
+    "type": "string",
+    "hint": "仅在频率为「每周」时使用。",
+    "options": ["周一", "周二", "周三", "周四", "周五", "周六", "周日"],
+    "default": "周一"
+  },
+  "auto_sync_month_day": {
+    "description": "每月同步日",
+    "type": "int",
+    "hint": "仅在频率为「每月」时使用。填写 1–31，当月天数不足时在月末同步。",
+    "default": 1
+  },
   "ai_query_limit_per_message": {
     "description": "AI 每条消息的 RTLink 查询次数上限",
     "type": "int",

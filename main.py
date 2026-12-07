@@ -24,6 +24,7 @@ if __package__:
     from .account_admin import register_admin_api
     from .account_identity import BOT_NAME, query_owner
     from .api_client import KinokoClient
+    from .auto_sync import AutoScoreSync, SyncSchedule
     from .chart_library import ChartLibrary
     from .chart_library_installer import ChartLibraryInstaller
     from .command_catalog import (
@@ -51,6 +52,7 @@ else:
     from account_admin import register_admin_api
     from account_identity import BOT_NAME, query_owner
     from api_client import KinokoClient
+    from auto_sync import AutoScoreSync, SyncSchedule
     from chart_library import ChartLibrary
     from chart_library_installer import ChartLibraryInstaller
     from command_catalog import (
@@ -237,6 +239,18 @@ class RTLinkPlugin(Star):
         )
         self.admin_api = register_admin_api(self)
 
+        self.auto_sync = None
+
+    async def initialize(self):
+        if self.cfg.get("auto_sync_enabled") is not True or self.auto_sync is not None:
+            return
+        try:
+            schedule = SyncSchedule.from_config(self.cfg)
+        except ValueError as error:
+            logger.warning(f"rt_link：自动同步未启动。{error}")
+            return
+        self.auto_sync = AutoScoreSync(schedule, self.service, logger)
+        self.auto_sync.start()
     def _make_client(self, apikey: str) -> KinokoClient:
         return KinokoClient(
             apikey,
@@ -248,6 +262,8 @@ class RTLinkPlugin(Star):
         if getattr(self, "admin_api", None):
             self.admin_api.close()
         await self.chart_installer.close()
+        if self.auto_sync is not None:
+            await self.auto_sync.close()
         try:
             self.db.close()
             self.sakura_db.close()
