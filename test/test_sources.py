@@ -418,7 +418,7 @@ def test_command_private_binding_and_source_dispatch():
     async def run():
         plugin = dispatch.make_plugin()
         seen = []
-        async def bind(qq, token):
+        async def bind(qq, token, **metadata):
             seen.append((qq, token))
             return True, "Sakura 绑定成功"
         async def source(qq, name):

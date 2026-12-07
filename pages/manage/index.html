@@ -26,13 +26,13 @@
       <section class="panel">
         <div class="section-title"><h2>绑定记录</h2><span class="muted">北京时间</span></div>
         <form id="filters" class="filters">
-          <label class="search">查找用户<input id="search" type="search" placeholder="用户 ID / 玩家 ID" maxlength="100"></label>
+          <label class="search">查找用户<input id="search" type="search" placeholder="昵称 / 用户 ID / 玩家 ID" maxlength="100"></label>
           <label>已绑定来源<select id="source"><option value="">全部来源</option></select></label>
           <label>绑定状态<select id="status"><option value="all">全部状态</option><option value="bound">已绑定</option><option value="unbound">已解绑</option></select></label>
           <button type="submit">搜索</button>
         </form>
         <p id="users-notice" class="list-notice error" role="status" hidden></p>
-        <div class="table-wrap"><table><thead><tr><th>用户 ID</th><th>已绑定来源</th><th>最新同步</th><th>当前 Rating</th><th>管理</th></tr></thead><tbody id="users-body"><tr><td colspan="5" class="empty">正在读取用户记录…</td></tr></tbody></table></div>
+        <div class="table-wrap"><table><thead><tr><th>昵称 / 用户 ID</th><th>绑定会话</th><th>已绑定来源</th><th>最新同步</th><th>当前 Rating</th><th>管理</th></tr></thead><tbody id="users-body"><tr><td colspan="6" class="empty">正在读取用户记录…</td></tr></tbody></table></div>
         <footer class="pagination"><span id="page-info">—</span><div><button id="previous" type="button" class="secondary" disabled>上一页</button><button id="next" type="button" class="secondary" disabled>下一页</button></div></footer>
       </section>
     </section>

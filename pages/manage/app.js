@@ -37,7 +37,7 @@ function chip(text, source = "") { return el("span", `chip ${source}`, text); }
 
 function tableMessage(message) {
   const row = el("tr"), cell = el("td", "empty", message);
-  cell.colSpan = 5;
+  cell.colSpan = 6;
   row.append(cell);
   $("users-body").replaceChildren(row);
 }
@@ -46,15 +46,32 @@ function renderUsers(data) {
   for (const key of ["total", "bound", "unbound"]) $(`stat-${key}`).textContent = data.stats[key];
   const body = $("users-body"); body.replaceChildren();
   for (const row of data.items) {
-    const tr = el("tr"), user = el("td"), sources = el("td"), sync = el("td"), rating = el("td"), action = el("td");
-    user.append(el("span", "name", row.name));
+    const tr = el("tr"), user = el("td", "user-identity"), origin = el("td", "binding-origin"), sources = el("td"), sync = el("td"), rating = el("td"), action = el("td");
+    const name = row.name || row.owner_id;
+    user.append(el("span", "name", name));
+    if (name !== row.owner_id) user.append(el("small", "", row.owner_id));
+    const previous = row.sources.filter((source) => source.ever_bound);
+    for (const source of previous) {
+      const binding = source.binding_origin;
+      const entry = el("div", "origin-entry");
+      const prefix = previous.length > 1 ? `${names[source.source]} · ` : "";
+      if (binding?.group_id) {
+        entry.append(el("span", "", prefix + (binding.group_name || "群聊发起")));
+        entry.append(el("small", "", `群号 ${binding.group_id} · 私聊绑定`));
+      } else {
+        const label = binding?.kind === "dashboard" ? "管理页绑定" : binding?.kind === "private" ? "私聊绑定" : "未记录";
+        entry.append(el("span", label === "未记录" ? "muted" : "", prefix + label));
+      }
+      origin.append(entry);
+    }
+    if (!previous.length) origin.append(el("span", "muted", "未记录"));
     for (const source of row.bound_sources) sources.append(chip(names[source], source));
     if (!row.bound_sources.length) sources.append(chip("已解绑", "quiet"));
     sync.append(el("span", "", date(row.last_sync_at)));
     rating.append(el("span", row.rating === null ? "muted" : "rating", ratingText(row)), el("small", "", names[row.current_source]));
     if (row.rating_at) rating.append(el("small", "", `评级于 ${date(row.rating_at)}`));
     action.append(button("管理", "secondary", () => openAccount(row.owner_id)));
-    tr.append(user, sources, sync, rating, action); body.append(tr);
+    tr.append(user, origin, sources, sync, rating, action); body.append(tr);
   }
   if (!data.items.length) tableMessage(data.stats.total ? "没有符合条件的用户记录" : "暂无绑定记录");
   $("page-info").textContent = `共 ${data.total} 位用户 · 第 ${state.users.page} / ${state.users.pages} 页`;
@@ -95,7 +112,8 @@ async function openAccount(owner) {
     const account = await api("account", { owner_id: owner });
     if (version !== state.accountVersion || state.tab !== "users" || dialog.open) return;
     state.owner = owner;
-    $("dialog-title").textContent = `用户 ${account.name}`;
+    const name = account.name || owner;
+    $("dialog-title").textContent = name === owner ? `用户 ${owner}` : `${name}（${owner}）`;
     renderAccount($("dialog-content"), account);
     dialog.showModal();
   } catch (error) {

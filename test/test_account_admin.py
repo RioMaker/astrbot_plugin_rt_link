@@ -17,7 +17,7 @@ from test_sources import setup_services
 
 import main
 from account_admin import AccountAdmin, AdminAPI, AdminError
-from account_identity import BOT_OWNER_ID
+from account_identity import BOT_OWNER_ID, BindingChat, QQFriendNicknames
 from api_client import KinokoAPIError
 from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA, MemoryBindingsStore
 from source_service import MultiSourceService
@@ -47,12 +47,91 @@ def test_inventory_is_local_only_and_includes_unsynced_users(system):
         assert data["stats"] == {"total": 1, "bound": 1, "unbound": 0}
         row = data["items"][0]
         assert row["owner_id"] == "qq" and row["bound_sources"] == ["kinoko"]
+        assert row["name"] == "qq" and row["sources"][0]["binding_origin"] is None
         assert row["rating"] is None and row["last_sync_at"] is None
         assert row["rating_state"] == "needs_sync"
         assert row["sources"][0]["player_id"] == "001234"
         assert kinoko.calls == sakura.calls == 0
         assert await router.current_source("qq") == "kinoko"
         assert "tk_test" not in json.dumps(data)
+
+    asyncio.run(run())
+
+
+def test_chat_binding_records_nickname_and_group_per_source(system, tmp_path):
+    async def run():
+        router, admin, _, _ = system
+        star = plugin(router, tmp_path)
+        star.binding_chat = BindingChat()
+        requested_groups = []
+
+        async def call_action(action, **params):
+            assert action == "get_group_info"
+            requested_groups.append(params)
+            return {"status": "ok", "data": {"group_name": "太鼓练习群"}}
+
+        async def command(owner, message, *, nickname="", group_id="", bot_id="100"):
+            msg = mock.AstrMessageEvent(
+                owner, not group_id, False, message,
+                nickname=nickname, group_id=group_id, self_id=bot_id,
+            )
+            msg.bot = SimpleNamespace(call_action=call_action)
+            return [result async for result in star.rtlink(msg)]
+
+        assert await command("qq", "/rtlink bind", group_id="12345") == [
+            main.BIND_PRIVATE_MESSAGE
+        ]
+        token = "s" * 48
+        await command("other", f"/rtlink bind sakura {token}")
+        await command("qq", "/rtlink bind tk_test 001234", bot_id="200")
+        await command("qq", f"/rtlink bind sakura {token}", nickname="Taiko 玩家")
+        assert requested_groups == [{"group_id": 12345, "self_id": "100"}]
+        found = await admin.users({"q": "TAIKO"})
+        row, = found["items"]
+        assert (row["name"], row["owner_id"]) == ("Taiko 玩家", "qq")
+        kinoko, sakura = row["sources"]
+        assert kinoko["binding_origin"] == {"kind": "private", "group_id": "", "group_name": ""}
+        group_origin = {"kind": "private", "group_id": "12345", "group_name": "太鼓练习群"}
+        assert sakura["binding_origin"] == group_origin
+        await command("qq", "/rtlink source", nickname="新昵称")
+        await command("qq", "/rtlink unbind")
+        row = await admin.account("qq")
+        assert row["name"] == "新昵称"
+        assert row["sources"][1]["binding_origin"] == group_origin
+        assert token not in json.dumps(await router.known_store.load())
+        await admin.perform({
+            "owner_id": "qq", "source": "sakura", "action": "bind", "token": token,
+        })
+        row = await admin.account("qq")
+        assert row["sources"][1]["binding_origin"] == {"kind": "dashboard"}
+        assert requested_groups == [{"group_id": 12345, "self_id": "100"}]
+
+    asyncio.run(run())
+
+
+def test_existing_users_get_searchable_qq_friend_nicknames(system):
+    async def run():
+        router, _, _, _ = system
+        await router.bind_sakura("123456", "s" * 48)
+        await router.bind_sakura("654321", "s" * 48)
+        calls = []
+
+        async def call_action(action, **kwargs):
+            calls.append((action, kwargs))
+            return [{"user_id": 123456, "nickname": "小鼓", "remark": "我的备注"}]
+
+        adapter = SimpleNamespace(
+            meta=lambda: SimpleNamespace(name="aiocqhttp"),
+            get_client=lambda: SimpleNamespace(call_action=call_action),
+        )
+        context = SimpleNamespace(platform_manager=SimpleNamespace(get_insts=lambda: [adapter]))
+        admin = AccountAdmin(router, QQFriendNicknames(context))
+        found = await admin.users({"q": "小鼓", "page_size": 1})
+        assert found["total"] == 1 and found["items"][0]["owner_id"] == "123456"
+        assert (await admin.account("123456"))["name"] == "小鼓"
+        assert (await admin.account("654321"))["name"] == "654321"
+        assert (await admin.users({"q": "我的备注"}))["total"] == 0
+        assert calls == [("get_friend_list", {})]
 
     asyncio.run(run())
 

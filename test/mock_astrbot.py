@@ -13,14 +13,33 @@ import os
 class AstrMessageEvent:
     """模拟消息事件。"""
 
-    def __init__(self, sender_id: str, private: bool, is_admin: bool, message_str: str):
+    def __init__(self, sender_id: str, private: bool, is_admin: bool, message_str: str,
+                 *, nickname="", group_id="", self_id="100"):
         self._sender_id = sender_id
         self._private = private
         self._is_admin = is_admin
         self._message_str = message_str
+        self._nickname = nickname
+        self._group_id = group_id
+        self._self_id = self_id
 
     def get_sender_id(self) -> str:
         return self._sender_id
+
+    def get_sender_name(self) -> str:
+        return self._nickname
+
+    def get_group_id(self) -> str:
+        return self._group_id
+
+    def get_platform_id(self) -> str:
+        return "qq-adapter"
+
+    def get_platform_name(self) -> str:
+        return "aiocqhttp"
+
+    def get_self_id(self) -> str:
+        return self._self_id
 
     def is_private_chat(self) -> bool:
         return self._private

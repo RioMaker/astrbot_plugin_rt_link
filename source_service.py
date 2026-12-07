@@ -65,18 +65,42 @@ class MultiSourceService:
         selections[qq] = source
         await self.selection_store.save(selections)
 
-    async def _remember(self, qq, source):
+    async def _remember(self, qq, source, *, nickname="", origin=None):
         """Retain only public identity, including users unbound before first sync."""
         if self.known_store is None:
             return
         binding = await self.services[source]._binding(qq)
         if binding:
             known = await self.known_store.load()
-            known.setdefault(qq, {})[source] = {
+            account = dict(known.get(qq, {}))
+            record = {
                 "player_id": str(binding.get("player_id") or ""),
                 "server": str(binding.get("server") or ""),
             }
+            if origin is None:
+                origin = (account.get(source) or {}).get("binding_origin")
+            if origin:
+                record["binding_origin"] = origin
+            if nickname:
+                account["nickname"] = nickname
+            account[source] = record
+            known[qq] = account
             await self.known_store.save(known)
+
+    async def remember_nickname(self, qq, nickname):
+        if self.known_store is None or not nickname:
+            return
+        async with self._bindings_lock:
+            known = await self.known_store.load()
+            account = known.get(qq)
+            if account is None:
+                for service in self.services.values():
+                    if await service._binding(qq):
+                        account = {}
+                        break
+            if account is not None and account.get("nickname") != nickname:
+                known[qq] = {**account, "nickname": nickname}
+                await self.known_store.save(known)
 
     async def has_current_binding(self, qq):
         return bool(await self.services[await self.current_source(qq)]._binding(qq))
@@ -108,19 +132,21 @@ class MultiSourceService:
             )
             return "\n".join(lines)
 
-    async def bind(self, qq, apikey, player_id, server=""):
+    async def bind(
+        self, qq, apikey, player_id, server="", *, nickname="", origin=None
+    ):
         async with self._users[qq], self._bindings_lock:
             result = await self.services["kinoko"].bind(qq, apikey, player_id, server)
             if result[0]:
-                await self._remember(qq, "kinoko")
+                await self._remember(qq, "kinoko", nickname=nickname, origin=origin or {})
                 await self._select(qq, "kinoko")
             return result
 
-    async def bind_sakura(self, qq, token):
+    async def bind_sakura(self, qq, token, *, nickname="", origin=None):
         async with self._users[qq], self._bindings_lock:
             result = await self.services["sakura"].bind_sakura(qq, token)
             if result[0]:
-                await self._remember(qq, "sakura")
+                await self._remember(qq, "sakura", nickname=nickname, origin=origin or {})
                 await self._select(qq, "sakura")
             return result
 
@@ -151,32 +177,6 @@ class MultiSourceService:
                 await self._remember(qq, source)
                 ok, _ = await service.unbind(qq)
                 return ok, f"已解绑 {SOURCE_NAMES[source]}，历史成绩保留。"
-
-    async def _all(self, method):
-        sections = []
-        for key, service in self.services.items():
-            text = await getattr(service, method)()
-            if text:
-                sections.append(f"[{SOURCE_NAMES[key]}]\n{text}")
-        return "\n\n".join(sections)
-
-    async def list_bindings(self):
-        return await self._all("list_bindings")
-
-    async def storage_status_text(self):
-        return await self._all("storage_status_text")
-
-    async def low_space_warning_text(self):
-        return await self._all("low_space_warning_text")
-
-    async def cleanup(self):
-        return await self._all("cleanup")
-
-    def __getattr__(self, name):
-        if name in self.SHARED_METHODS:
-            return getattr(self.services["kinoko"], name)
-        if name not in self.PLAYER_METHODS:
-            raise AttributeError(name)
 
     async def sync_bound_scores(self, stop: asyncio.Event, logger):
         """Refresh all bound sources using the same user locks as manual sync."""
@@ -214,6 +214,32 @@ class MultiSourceService:
             # Provider errors can contain credential-bearing request details.
             log = logger.warning if failed else logger.info
             log(f"rt_link：{label} 自动同步成绩，成功 {succeeded}，失败 {failed}。")
+
+    async def _all(self, method):
+        sections = []
+        for key, service in self.services.items():
+            text = await getattr(service, method)()
+            if text:
+                sections.append(f"[{SOURCE_NAMES[key]}]\n{text}")
+        return "\n\n".join(sections)
+
+    async def list_bindings(self):
+        return await self._all("list_bindings")
+
+    async def storage_status_text(self):
+        return await self._all("storage_status_text")
+
+    async def low_space_warning_text(self):
+        return await self._all("low_space_warning_text")
+
+    async def cleanup(self):
+        return await self._all("cleanup")
+
+    def __getattr__(self, name):
+        if name in self.SHARED_METHODS:
+            return getattr(self.services["kinoko"], name)
+        if name not in self.PLAYER_METHODS:
+            raise AttributeError(name)
 
         async def routed(qq, *args, **kwargs):
             # 一次操作只使用开始时选定的服务；切换/解绑/同用户同步排队。

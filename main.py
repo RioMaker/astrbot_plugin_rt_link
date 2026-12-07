@@ -22,7 +22,7 @@ from astrbot.api.star import Context, Star, StarTools, register
 if __package__:
     from . import query_gateway
     from .account_admin import register_admin_api
-    from .account_identity import BOT_NAME, query_owner
+    from .account_identity import BOT_NAME, BindingChat, query_owner, sender_nickname
     from .api_client import KinokoClient
     from .auto_sync import AutoScoreSync, SyncSchedule
     from .chart_library import ChartLibrary
@@ -50,7 +50,7 @@ if __package__:
 else:
     import query_gateway
     from account_admin import register_admin_api
-    from account_identity import BOT_NAME, query_owner
+    from account_identity import BOT_NAME, BindingChat, query_owner, sender_nickname
     from api_client import KinokoClient
     from auto_sync import AutoScoreSync, SyncSchedule
     from chart_library import ChartLibrary
@@ -237,6 +237,7 @@ class RTLinkPlugin(Star):
             KvBindingsStore(self, "active_sources"),
             KvBindingsStore(self, "known_accounts"),
         )
+        self.binding_chat = BindingChat()
         self.admin_api = register_admin_api(self)
 
         self.auto_sync = None
@@ -282,6 +283,12 @@ class RTLinkPlugin(Star):
     async def rtlink(self, event: AstrMessageEvent, subcommand: str = ""):
         """太鼓成绩、Rating 画像与绑定管理；不带子指令时同步并生成个人画像。"""
         rest = self._bare_rest(event.get_message_str()) or (subcommand or "").strip()
+        nickname = sender_nickname(event)
+        if nickname and self._split_command(rest)[0] != "bind":
+            try:
+                await self.service.remember_nickname(event.get_sender_id(), nickname)
+            except Exception:  # noqa: BLE001 -- optional metadata must not block commands
+                logger.debug("rt_link：无法更新 QQ 昵称")
         if rest:
             async for result in self._dispatch_command(event, rest):
                 yield result
@@ -318,6 +325,7 @@ class RTLinkPlugin(Star):
 
     async def bind_cmd(self, event: AstrMessageEvent, *, args: str):
         if not event.is_private_chat():
+            self.binding_chat.note_group(event)
             yield event.plain_result(BIND_PRIVATE_MESSAGE)
             return
         provider, payload = self._split_command(args)
@@ -326,7 +334,7 @@ class RTLinkPlugin(Star):
             if len(tokens) != 1:
                 yield event.plain_result(f"用法：{BIND_SAKURA_USAGE}")
                 return
-            _, message = await self.service.bind_sakura(event.get_sender_id(), tokens[0])
+            message = await self._bind_from_chat(event, self.service.bind_sakura, tokens[0])
             yield event.plain_result(message)
             return
         parts = args.split()
@@ -342,10 +350,20 @@ class RTLinkPlugin(Star):
 
     async def bind(self, event: AstrMessageEvent, apikey: str, player_id: str, server: str = ""):
         if not event.is_private_chat():
+            self.binding_chat.note_group(event)
             yield event.plain_result(BIND_PRIVATE_MESSAGE)
             return
-        _, msg = await self.service.bind(event.get_sender_id(), apikey, player_id, server)
+        msg = await self._bind_from_chat(event, self.service.bind, apikey, player_id, server)
         yield event.plain_result(msg)
+
+    async def _bind_from_chat(self, event, bind, *args):
+        origin, pending = await self.binding_chat.origin(event)
+        ok, message = await bind(
+            event.get_sender_id(), *args, nickname=sender_nickname(event), origin=origin
+        )
+        if ok:
+            self.binding_chat.complete(event, pending)
+        return message
 
     async def source_cmd(self, event: AstrMessageEvent, *, args: str):
         source = self._keyword(args)

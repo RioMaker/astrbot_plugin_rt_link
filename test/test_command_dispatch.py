@@ -50,7 +50,7 @@ class FakeService:
     async def force_update(self, qq):
         return True, f"更新完成：{qq}"
 
-    async def bind(self, qq, apikey, player_id, server):
+    async def bind(self, qq, apikey, player_id, server, **metadata):
         self.bind_calls.append((qq, apikey, player_id, server))
         return True, "绑定成功"
 
@@ -95,6 +95,7 @@ class FakeService:
 def make_plugin():
     plugin = object.__new__(main.RTLinkPlugin)
     plugin.service = FakeService()
+    plugin.binding_chat = main.BindingChat()
     return plugin
 
 

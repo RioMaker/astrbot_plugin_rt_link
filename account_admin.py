@@ -8,11 +8,11 @@ from datetime import datetime, timezone
 from functools import wraps
 
 if __package__:
-    from .account_identity import BOT_NAME, BOT_OWNER_ID
+    from .account_identity import BOT_NAME, BOT_OWNER_ID, QQFriendNicknames
     from .service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
     from .source_service import SOURCE_NAMES
 else:
-    from account_identity import BOT_NAME, BOT_OWNER_ID
+    from account_identity import BOT_NAME, BOT_OWNER_ID, QQFriendNicknames
     from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
     from source_service import SOURCE_NAMES
 
@@ -44,8 +44,18 @@ def _last_sync_at(*timestamps):
 
 
 class AccountAdmin:
-    def __init__(self, router):
+    def __init__(self, router, friend_nicknames=None):
         self.router = router
+        self.friend_nicknames = friend_nicknames
+
+    async def nicknames(self, owners, known):
+        names = {owner: known.get(owner, {}).get("nickname") for owner in owners}
+        if self.friend_nicknames is not None and any(
+            not name and re.fullmatch(r"[0-9]+", owner) for owner, name in names.items()
+        ):
+            friends = await self.friend_nicknames()
+            names = {owner: name or friends.get(owner) for owner, name in names.items()}
+        return names
 
     async def identities(self):
         async with self.router._bindings_lock:
@@ -71,11 +81,17 @@ class AccountAdmin:
             owners.update(history[source])
         return bindings, known, history, owners
 
-    async def account(self, owner, identities=None):
+    async def account(self, owner, identities=None, nicknames=None):
         identities = identities or await self.identities()
         _, known, history, owners = identities
         if owner != BOT_OWNER_ID and owner not in owners:
             raise AdminError("用户不存在。", 404)
+        if owner == BOT_OWNER_ID:
+            name = BOT_NAME
+        else:
+            if nicknames is None:
+                nicknames = await self.nicknames((owner,), known)
+            name = nicknames.get(owner) or owner
         async with self.router._users[owner]:
             selected = await self.router.current_source(owner)
             sources = []
@@ -146,6 +162,7 @@ class AccountAdmin:
                         ),
                         "player_id": str(identity.get("player_id") or ""),
                         "server": str(server),
+                        "binding_origin": saved.get("binding_origin"),
                         "last_sync_at": synced_at or rating_at,
                         "rating_at": rating_at if rating is not None else None,
                         "rating": round(rating, 2) if rating is not None else None,
@@ -157,7 +174,7 @@ class AccountAdmin:
             dates = [row["last_sync_at"] for row in sources if row["last_sync_at"]]
             return {
                 "owner_id": owner,
-                "name": BOT_NAME if owner == BOT_OWNER_ID else owner,
+                "name": name,
                 "is_bot": owner == BOT_OWNER_ID,
                 "current_source": selected,
                 "bound_sources": [row["source"] for row in sources if row["bound"]],
@@ -186,6 +203,7 @@ class AccountAdmin:
         identities = await self.identities()
         bindings, known, _, owners = identities
         owners.discard(BOT_OWNER_ID)
+        nicknames = await self.nicknames(owners, known)
         active = {
             owner
             for owner in owners
@@ -206,7 +224,7 @@ class AccountAdmin:
                 status == "unbound" and owner in active
             ):
                 continue
-            public_ids = [owner]
+            public_ids = [owner, nicknames.get(owner) or ""]
             for key, values in bindings.items():
                 identity = (
                     values.get(owner)
@@ -220,7 +238,7 @@ class AccountAdmin:
             filtered.append(owner)
         page = min(page, max(1, math.ceil(len(filtered) / size)))
         rows = [
-            await self.account(owner, identities)
+            await self.account(owner, identities, nicknames)
             for owner in filtered[(page - 1) * size : page * size]
         ]
         return {
@@ -252,16 +270,17 @@ class AccountAdmin:
             "unbind",
         }:
             raise AdminError("操作无效。")
-        await self.account(owner)  # Only the bot or a known user can be managed.
+        await self.account(owner, nicknames={})  # Only the bot or a known user can be managed.
         if action == "bind":
             token = data.get("token")
             if not isinstance(token, str) or not 1 <= len(token.strip()) <= 512:
                 raise AdminError("请输入有效 Token。")
             token = token.strip()
+            origin = {"kind": "dashboard"}
             if source == "sakura":
                 if not re.fullmatch(r"[A-Za-z0-9]{48}", token):
                     raise AdminError("Sakura Token 应为 48 位字母或数字。")
-                ok, _ = await self.router.bind_sakura(owner, token)
+                ok, _ = await self.router.bind_sakura(owner, token, origin=origin)
             else:
                 player, server = data.get("player_id"), data.get("server", "cn")
                 if not token.startswith("tk_"):
@@ -272,7 +291,7 @@ class AccountAdmin:
                     raise AdminError("请输入有效的菌菌玩家 ID。")
                 if not isinstance(server, str) or server not in {"cn", "jp", "custom"}:
                     raise AdminError("菌菌服务器仅支持 cn、jp、custom。")
-                ok, _ = await self.router.bind(owner, token, player, server)
+                ok, _ = await self.router.bind(owner, token, player, server, origin=origin)
             if not ok:
                 # Provider failures can contain request URLs/credentials; never echo them.
                 raise AdminError(
@@ -302,7 +321,7 @@ class AccountAdmin:
 class AdminAPI:
     def __init__(self, plugin, web):
         self.plugin, self.web = plugin, web
-        self.accounts = AccountAdmin(plugin.service)
+        self.accounts = AccountAdmin(plugin.service, QQFriendNicknames(plugin.context))
         self.handlers = []
         self.closed = False
 

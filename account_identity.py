@@ -1,7 +1,142 @@
-"""The assistant has a dedicated owner; never accept arbitrary owners from LLMs."""
+"""RTLink account identity and metadata from QQ conversations."""
+
+import asyncio
+import time
+from collections.abc import Mapping
 
 BOT_OWNER_ID = "__rtlink_ai__"
 BOT_NAME = "可可子"
+GROUP_BIND_WINDOW = 30 * 60
+
+
+def _label(value):
+    return value.strip()[:200] if isinstance(value, str) else ""
+
+
+def _raw_field(event, key):
+    raw = getattr(getattr(event, "message_obj", None), "raw_message", None)
+    getter = getattr(raw, "get", None)
+    return getter(key) if callable(getter) else None
+
+
+def sender_nickname(event):
+    sender = _raw_field(event, "sender")
+    nickname = _label(sender.get("nickname")) if isinstance(sender, Mapping) else ""
+    if not nickname:
+        getter = getattr(event, "get_sender_name", None)
+        nickname = _label(getter()) if callable(getter) else ""
+    return "" if nickname in {str(event.get_sender_id()), "N/A"} else nickname
+
+
+async def _onebot_data(client, action, **params):
+    try:
+        result = await asyncio.wait_for(client.call_action(action, **params), timeout=2)
+    except Exception:  # noqa: BLE001 -- optional metadata, even when OneBot is offline
+        return None
+    if isinstance(result, dict):
+        return result.get("data", result) if result.get("status", "ok") == "ok" else None
+    return result
+
+
+class BindingChat:
+    """Match a recent group bind prompt to the same QQ user's private bind."""
+
+    def __init__(self):
+        self._pending = {}
+
+    @staticmethod
+    def _key(event):
+        return event.get_platform_id(), event.get_self_id(), str(event.get_sender_id())
+
+    def note_group(self, event):
+        group_id = str(event.get_group_id() or "")
+        if not group_id:
+            return
+        now = time.monotonic()
+        self._pending = {
+            key: entry for key, entry in self._pending.items() if entry[0] > now
+        }
+        group = getattr(getattr(event, "message_obj", None), "group", None)
+        name = _label(getattr(group, "group_name", None)) or _label(
+            _raw_field(event, "group_name")
+        )
+        self._pending[self._key(event)] = (now + GROUP_BIND_WINDOW, group_id, name)
+
+    async def origin(self, event):
+        pending = self._pending.get(self._key(event))
+        group_id, name = "", ""
+        if _raw_field(event, "sub_type") == "group":
+            group_id = str(_raw_field(event, "group_id") or "")
+        if pending and pending[0] > time.monotonic() and not group_id:
+            _, group_id, name = pending
+        if (
+            not name
+            and group_id.isascii()
+            and group_id.isdecimal()
+            and len(group_id) <= 19
+            and event.get_platform_name() == "aiocqhttp"
+        ):
+            bot_id = event.get_self_id()
+            params = {"self_id": bot_id} if bot_id else {}
+            group = await _onebot_data(
+                getattr(event, "bot", None),
+                "get_group_info",
+                group_id=int(group_id),
+                **params,
+            )
+            if isinstance(group, dict):
+                name = _label(group.get("group_name"))
+        return {"kind": "private", "group_id": group_id, "group_name": name}, pending
+
+    def complete(self, event, pending):
+        key = self._key(event)
+        if pending is not None and self._pending.get(key) is pending:
+            del self._pending[key]
+
+
+class QQFriendNicknames:
+    """Backfill existing QQ users from the bot's friend list without per-user calls."""
+
+    def __init__(self, context):
+        self.context = context
+        self._lock = asyncio.Lock()
+        self._expires_at = 0
+        self._names = {}
+
+    async def __call__(self):
+        async with self._lock:
+            if time.monotonic() < self._expires_at:
+                return self._names
+            calls = []
+            manager = getattr(self.context, "platform_manager", None)
+            get_adapters = getattr(manager, "get_insts", None)
+            for adapter in get_adapters() if callable(get_adapters) else ():
+                if adapter.meta().name != "aiocqhttp":
+                    continue
+                client = adapter.get_client()
+                connections = getattr(client, "_wsr_api_clients", None)
+                bot_ids = (
+                    [key for key in connections if key != "*"]
+                    if isinstance(connections, Mapping)
+                    else []
+                )
+                for bot_id in bot_ids or [None]:
+                    params = {"self_id": bot_id} if bot_id else {}
+                    calls.append(_onebot_data(client, "get_friend_list", **params))
+            names = {}
+            for rows in await asyncio.gather(*calls):
+                if not isinstance(rows, list):
+                    continue
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    owner = str(row.get("user_id") or "")
+                    name = _label(row.get("nickname"))
+                    if owner and name and owner != name:
+                        names.setdefault(owner, name)
+            self._names = names
+            self._expires_at = time.monotonic() + 60
+            return names
 
 
 def query_owner(event, target):
