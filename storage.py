@@ -590,6 +590,32 @@ class ScoreDatabase:
             result.append(row)
         return result
 
+    def get_rating_progress_snapshots(self, owner, player_id, server, start, end):
+        """Read one baseline before the window plus the observations through its end."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT captured_at,
+                    json_extract(payload_json, '$.summary.rating') AS rating,
+                    json_extract(payload_json, '$.algorithmVersion') AS algorithm,
+                    json_extract(payload_json, '$.catalogVersion') AS catalog,
+                    json_extract(payload_json, '$.catalogSchemaVersion') AS catalog_schema,
+                    json_extract(payload_json, '$.scoreSource') AS score_source
+                FROM rating_snapshots
+                WHERE owner_id=? AND game_player_id=? AND server=? AND captured_at<=?
+                    AND json_valid(payload_json)
+                    AND (captured_at>=? OR id=(
+                        SELECT id FROM rating_snapshots
+                        WHERE owner_id=? AND game_player_id=? AND server=? AND captured_at<?
+                            AND json_valid(payload_json)
+                        ORDER BY captured_at DESC, id DESC LIMIT 1
+                    ))
+                ORDER BY captured_at, id
+                """,
+                (owner, player_id, server, end, start, owner, player_id, server, start),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def add_configuration_snapshot(self, owner_id, payload, captured_at=None) -> bool:
         """Append only if scoring inputs changed since the last compatible sync."""
         key = self._configuration_identity(owner_id, payload)

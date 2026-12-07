@@ -35,6 +35,7 @@ if __package__:
         LIBRARY_RETRY_USAGE,
     )
     from .dan_query import match_rank, match_region, query_dan_courses_text
+    from .leaderboards import LeaderboardPublisher
     from .sakura_client import SakuraClient
     from .score_rank import (
         empty_rolls,
@@ -63,6 +64,7 @@ else:
         LIBRARY_RETRY_USAGE,
     )
     from dan_query import match_rank, match_region, query_dan_courses_text
+    from leaderboards import LeaderboardPublisher
     from sakura_client import SakuraClient
     from score_rank import (
         empty_rolls,
@@ -237,6 +239,7 @@ class RTLinkPlugin(Star):
             KvBindingsStore(self, "active_sources"),
             KvBindingsStore(self, "known_accounts"),
         )
+        self.leaderboards = LeaderboardPublisher(self.context, kinoko_service, self.data_dir, logger)
         self.binding_chat = BindingChat()
         self.admin_api = register_admin_api(self)
         self.auto_sync = None
@@ -244,6 +247,7 @@ class RTLinkPlugin(Star):
         self._terminating = False
 
     async def initialize(self):
+        self.leaderboards.start(self.cfg)
         await self.apply_auto_sync_config()
 
     async def apply_auto_sync_config(self):
@@ -276,6 +280,7 @@ class RTLinkPlugin(Star):
 
     async def terminate(self):
         self._terminating = True
+        await self.leaderboards.close()
         if getattr(self, "admin_api", None):
             self.admin_api.close()
         async with self._auto_sync_lock:

@@ -35,6 +35,15 @@ def gradient(size, colors):
         d.line((x, 0, x, size[1]), fill=(*color_at(colors, x / max(1, size[0] - 1)), 255))
     return im
 
+def player_rating_colors(rating):
+    relative = rating * 15.5 / MAX_PLAYER_RATING
+    if relative < 6:
+        return ["#9cd9fa"] * 2
+    if relative < 10:
+        return ["#ee6547"] * 2
+    return SILVER if relative < 15 else GOLD
+
+
 def ring(im, cx, cy, r, rating):
     width = 20
     pad = width + 4
@@ -50,21 +59,11 @@ def ring(im, cx, cy, r, rating):
         d.ellipse(
             (xx - width / 2, yy - width / 2, xx + width / 2, yy + width / 2), fill=255
         )
-    relative_rating = rating * 15.5 / MAX_PLAYER_RATING
-    colors = (
-        ["#9cd9fa"] * 2
-        if relative_rating < 6
-        else ["#ee6547"] * 2
-        if relative_rating < 10
-        else SILVER
-        if relative_rating < 15
-        else GOLD
-    )
     draw = ImageDraw.Draw(im)
     draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline="#34424f", width=width)
     if rating > 0:
         im.paste(
-            gradient((side, side), colors), (int(cx - r - pad), int(cy - r - pad)), mask
+            gradient((side, side), player_rating_colors(rating)), (int(cx - r - pad), int(cy - r - pad)), mask
         )
 
 

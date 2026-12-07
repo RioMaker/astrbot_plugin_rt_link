@@ -1,0 +1,283 @@
+"""Scheduled group leaderboards backed by the saved Rating snapshots."""
+
+import asyncio
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import aiohttp
+
+if __package__:
+    from .account_identity import _onebot_data
+    from .auto_sync import BEIJING, SyncSchedule
+    from .leaderboard_image import LIMIT, render_progress_leaderboard
+    from .rating import MAX_PLAYER_RATING, RATING_ALGORITHM_VERSION
+else:
+    from account_identity import _onebot_data
+    from auto_sync import BEIJING, SyncSchedule
+    from leaderboard_image import LIMIT, render_progress_leaderboard
+    from rating import MAX_PLAYER_RATING, RATING_ALGORITHM_VERSION
+
+
+RENDERERS = {"progress": render_progress_leaderboard}
+MAX_AVATAR_BYTES = 256 * 1024
+
+
+@dataclass(frozen=True)
+class LeaderboardSchedule:
+    template: str
+    platform_id: str
+    group_id: str
+    server: str
+    days: int
+    clock: SyncSchedule
+
+    @property
+    def origin(self):
+        return f"{self.platform_id}:GroupMessage:{self.group_id}"
+
+    @classmethod
+    def from_config(cls, config):
+        template = config.get("__template_key")
+        if template not in RENDERERS:
+            raise ValueError("请选择可用的榜单模板。")
+        target = str(config.get("target") or "").strip()
+        match = re.fullmatch(r"([^:\s]+):GroupMessage:([1-9][0-9]{0,18})", target)
+        if not match:
+            raise ValueError(
+                "目标须为 OneBot 群会话，格式为 平台ID:GroupMessage:群号。"
+            )
+        days = config.get("days", 7)
+        if type(days) is not int or not 1 <= days <= 365:
+            raise ValueError("统计天数须为 1 到 365 的整数。")
+        server = config.get("server", "cn")
+        if server not in ("cn", "jp", "custom"):
+            raise ValueError("请选择菌菌账号所在的服务器。")
+        try:
+            clock = SyncSchedule.from_config(
+                {
+                    "auto_sync_frequency": config.get("frequency", "weekly"),
+                    "auto_sync_time": config.get("time", "20:00"),
+                    "auto_sync_weekday": config.get("weekday", "周一"),
+                    "auto_sync_month_day": config.get("month_day", 1),
+                }
+            )
+        except ValueError as error:
+            raise ValueError(str(error).replace("自动同步", "榜单发送")) from error
+        return cls(template, *match.groups(), server, days, clock)
+
+
+@dataclass(frozen=True)
+class ProgressEntry:
+    owner: str
+    player_id: str
+    nickname: str
+    start: Decimal
+    end: Decimal
+
+    @property
+    def gain(self):
+        return self.end - self.start
+
+
+def _progress(rows, start_at):
+    if not rows or rows[-1]["captured_at"] <= start_at:
+        return None
+    first = last = rows[-1]
+    if last["algorithm"] != RATING_ALGORITHM_VERSION:
+        return None
+    # Walk back through a continuous stretch on the same algorithm, catalog and feed.
+    # Older rows lack score_source and are still usable within the same version.
+    source = last["score_source"]
+    version = (last["algorithm"], last["catalog"], last["catalog_schema"])
+    for row in reversed(rows[:-1]):
+        if (row["algorithm"], row["catalog"], row["catalog_schema"]) != version:
+            break
+        if source and row["score_source"] and row["score_source"] != source:
+            break
+        source = source or row["score_source"]
+        first = row
+        if row["captured_at"] <= start_at:
+            break
+    before, after = first["rating"], last["rating"]
+    if first is last or not all(
+        type(value) in (int, float) and 0 <= value <= MAX_PLAYER_RATING
+        for value in (before, after)
+    ):
+        return None
+    before, after = Decimal(str(before)), Decimal(str(after))
+    return (before, after) if round(after - before, 2) > 0 else None
+
+
+def _rank_progress(db, bindings, members, server, start, end, default_server):
+    start_at, end_at = (
+        value.astimezone(timezone.utc).isoformat(timespec="seconds")
+        for value in (start, end)
+    )
+    rows = []
+    for owner, nickname in members.items():
+        binding = bindings.get(owner) or {}
+        if (binding.get("server") or default_server) != server:
+            continue
+        player_id = str(binding.get("player_id") or "")
+        if not re.fullmatch(r"[0-9]{1,20}", player_id):
+            continue
+        snapshots = db.get_rating_progress_snapshots(
+            owner, player_id, server, start_at, end_at
+        )
+        period = _progress(snapshots, start_at)
+        if period:
+            rows.append(ProgressEntry(owner, player_id, nickname or player_id, *period))
+    rows.sort(key=lambda entry: (-entry.gain, -entry.end, entry.player_id, entry.owner))
+    by_player = {}
+    for entry in rows:
+        by_player.setdefault(entry.player_id, entry)
+    return list(by_player.values())[:LIMIT]
+
+
+async def _group_members(context, schedule):
+    adapter = context.get_platform_inst(schedule.platform_id)
+    if adapter is None or adapter.meta().name != "aiocqhttp":
+        raise ValueError("找不到目标会话的 OneBot 平台实例。")
+    rows = await _onebot_data(
+        adapter.get_client(),
+        "get_group_member_list",
+        group_id=int(schedule.group_id),
+    )
+    if not isinstance(rows, list):
+        raise TypeError("群成员接口未返回列表。")
+    members = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        owner = str(row.get("user_id") or "")
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", owner):
+            continue
+        label = str(row.get("card") or row.get("nickname") or "")[:200]
+        members[owner] = "".join(char for char in label if char.isprintable()).strip()
+    return members
+
+
+async def _avatar_bytes(session, owner):
+    try:
+        async with session.get(
+            "https://q1.qlogo.cn/g",
+            params={"b": "qq", "nk": owner, "s": "100"},
+            allow_redirects=False,
+        ) as response:
+            if response.status != 200:
+                return None
+            data = bytearray()
+            async for chunk in response.content.iter_chunked(16 * 1024):
+                data.extend(chunk)
+                if len(data) > MAX_AVATAR_BYTES:
+                    return None
+            return bytes(data)
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        return None
+
+
+async def _load_avatars(entries):
+    if not entries:
+        return {}
+    async with aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(limit=6),
+        timeout=aiohttp.ClientTimeout(total=8),
+    ) as session:
+        avatars = await asyncio.gather(
+            *(_avatar_bytes(session, entry.owner) for entry in entries)
+        )
+    return {entry.owner: image for entry, image in zip(entries, avatars) if image}
+
+
+class LeaderboardPublisher:
+    def __init__(self, context, service, data_dir, logger):
+        self.context = context
+        self.service = service
+        self.data_dir = data_dir
+        self.logger = logger
+        self._stop = asyncio.Event()
+        self._task = None
+
+    def start(self, config):
+        if self._task is not None or self._stop.is_set():
+            return
+        schedules = {}
+        for index, item in enumerate(config.get("leaderboard_schedules") or [], 1):
+            if not isinstance(item, dict) or item.get("enabled") is not True:
+                continue
+            try:
+                schedules[LeaderboardSchedule.from_config(item)] = None
+            except (ValueError, TypeError) as error:
+                self.logger.warning(f"rt_link：榜单计划 #{index} 未启用。{error}")
+        if schedules:
+            self._task = asyncio.create_task(
+                self._run(schedules), name="rtlink-leaderboards"
+            )
+
+    async def close(self):
+        self._stop.set()
+        if self._task is not None:
+            await self._task
+
+    async def _run(self, schedules):
+        now = datetime.now(BEIJING)
+        due = {item: item.clock.next_run(now) for item in schedules}
+        while not self._stop.is_set():
+            schedule = min(due, key=due.get)
+            scheduled_at = due[schedule]
+            remaining = (scheduled_at - datetime.now(BEIJING)).total_seconds()
+            if remaining > 0:
+                try:
+                    await asyncio.wait_for(
+                        self._stop.wait(), timeout=min(remaining, 60)
+                    )
+                except asyncio.TimeoutError:
+                    continue
+                return
+            try:
+                await self._publish(schedule, scheduled_at)
+            except Exception as error:  # noqa: BLE001 -- one failed group must not stop the other plans
+                self.logger.warning(
+                    f"rt_link：定时榜单发送失败（{schedule.origin}，{type(error).__name__}）。"
+                )
+            due[schedule] = schedule.clock.next_run(
+                max(scheduled_at, datetime.now(BEIJING))
+            )
+
+    async def _publish(self, schedule, end):
+        from astrbot.api.event import MessageChain
+
+        start = end - timedelta(days=schedule.days)
+        members = await _group_members(self.context, schedule)
+        bindings = await self.service.store.load()
+        entries = await asyncio.to_thread(
+            _rank_progress,
+            self.service.db,
+            bindings,
+            members,
+            schedule.server,
+            start,
+            end,
+            self.service.default_server,
+        )
+        if self._stop.is_set():
+            return
+        avatars = await _load_avatars(entries)
+        with TemporaryDirectory(prefix="leaderboard-", dir=self.data_dir) as folder:
+            path = Path(folder) / "rt-progress.png"
+            await asyncio.to_thread(
+                RENDERERS[schedule.template], entries, avatars, start, end, path
+            )
+            if not self._stop.is_set():
+                sent = await asyncio.wait_for(
+                    self.context.send_message(
+                        schedule.origin, MessageChain().file_image(str(path))
+                    ),
+                    timeout=30,
+                )
+                if not sent:
+                    raise RuntimeError("AstrBot 未找到群聊会话。")

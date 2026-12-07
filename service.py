@@ -856,6 +856,7 @@ class ScoreService:
             key = f'rating_history_last:{qq}'
             if await asyncio.to_thread(self.db.kv_get, key) == digest:
                 return True
+            snapshot["scoreSource"] = analysis.get("profileSource")
             await asyncio.to_thread(self.db.add_rating_snapshot, qq, trigger, snapshot)
             await asyncio.to_thread(self.db.kv_set, key, digest)
             return True

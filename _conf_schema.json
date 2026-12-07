@@ -55,6 +55,70 @@
     "hint": "仅在频率为「每月」时使用。填写 1–31，当月天数不足时在月末同步。",
     "default": 1
   },
+  "leaderboard_schedules": {
+    "description": "定时发送榜单",
+    "type": "template_list",
+    "default": [],
+    "hint": "为不同群设置榜单模板和发送时间。所有时间均为北京时间。",
+    "templates": {
+      "progress": {
+        "name": "RT 进步榜",
+        "display_item": "target",
+        "items": {
+          "enabled": {
+            "description": "启用此计划",
+            "type": "bool",
+            "default": false
+          },
+          "target": {
+            "description": "目标 OneBot QQ 群会话",
+            "type": "string",
+            "hint": "填写 平台ID:GroupMessage:群号，例如 qq:GroupMessage:123456789。",
+            "default": ""
+          },
+          "server": {
+            "description": "菌菌服务器",
+            "type": "string",
+            "options": ["cn", "jp", "custom"],
+            "labels": ["国服", "日服", "自定义"],
+            "default": "cn"
+          },
+          "days": {
+            "description": "统计最近多少天",
+            "type": "int",
+            "hint": "1–365。统计天数与发送频率可以独立设置。",
+            "default": 7
+          },
+          "frequency": {
+            "description": "发送频率",
+            "type": "string",
+            "options": ["daily", "weekly", "monthly"],
+            "labels": ["每天", "每周", "每月"],
+            "default": "weekly"
+          },
+          "time": {
+            "description": "发送时间（北京时间）",
+            "type": "string",
+            "hint": "24 小时制 HH:MM，建议安排在成绩同步之后。",
+            "default": "20:00"
+          },
+          "weekday": {
+            "description": "每周发送日",
+            "type": "string",
+            "hint": "仅在每周发送时使用。",
+            "options": ["周一", "周二", "周三", "周四", "周五", "周六", "周日"],
+            "default": "周一"
+          },
+          "month_day": {
+            "description": "每月发送日",
+            "type": "int",
+            "hint": "仅在每月发送时使用。1–31，当月天数不足时在月末发送。",
+            "default": 1
+          }
+        }
+      }
+    }
+  },
   "ai_query_limit_per_message": {
     "description": "AI 每条消息的 RTLink 查询次数上限",
     "type": "int",
