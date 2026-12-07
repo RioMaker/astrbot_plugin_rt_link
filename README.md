@@ -83,7 +83,7 @@ AI v2 单谱 Rating 以固定 AI 定数为上限，全良达到该定数，综�
 | `chart_library_download_url` | 公共谱面库 HTTPS 镜像地址 | 留空时从插件安装 |
 | `chart_library_quota_mb` | 公共谱面库配额，单位为 MiB，包含旧版及暂存文件 | `512` |
 
-在 **AstrBot WebUI → 插件 → rt_link → 插件配置** 打开「启用成绩自动同步」并保存。定时任务会逐个同步已绑定的菌菌和 Sakura 账号，包含可可子的独立绑定。比如每周一 04:00，或者每月 31 日 04:00。当月没有设定日期时，会在月末执行。AstrBot 重启后从下一次计划时间执行。同步结果可在账号管理页查看，各来源的成功和失败数会写入插件日志。
+在 **RTLink 账号管理 → 配置 → 成绩自动同步** 打开开关并保存，设置与 AstrBot 的插件配置共用。定时任务会逐个同步已绑定的菌菌和 Sakura 账号，包含可可子的独立绑定。比如每周一 04:00，或者每月 31 日 04:00。当月没有设定日期时，会在月末执行。AstrBot 重启后从下一次计划时间执行。同步结果可在账号管理页查看，各来源的成功和失败数会写入插件日志。
 
 配置定义见 [_conf_schema.json](_conf_schema.json)。API Key 和 Token 保存在服务端绑定存储中；报表、AI 查询与管理页响应均使用脱敏后的玩家资料。菌菌与 Sakura 的上游协议另见 [菌菌 API 快照](docs/kinoko-api/README.md)和 [Sakura API 快照](docs/sakura-api/README.md)。
 

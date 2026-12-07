@@ -240,17 +240,32 @@ class RTLinkPlugin(Star):
         self.binding_chat = BindingChat()
         self.admin_api = register_admin_api(self)
         self.auto_sync = None
+        self._auto_sync_lock = asyncio.Lock()
+        self._terminating = False
 
     async def initialize(self):
-        if self.cfg.get("auto_sync_enabled") is not True or self.auto_sync is not None:
-            return
-        try:
-            schedule = SyncSchedule.from_config(self.cfg)
-        except ValueError as error:
-            logger.warning(f"rt_link：自动同步未启动。{error}")
-            return
-        self.auto_sync = AutoScoreSync(schedule, self.service, logger)
-        self.auto_sync.start()
+        await self.apply_auto_sync_config()
+
+    async def apply_auto_sync_config(self):
+        async with self._auto_sync_lock:
+            while not self._terminating:
+                schedule = None
+                if self.cfg.get("auto_sync_enabled") is True:
+                    try:
+                        schedule = SyncSchedule.from_config(self.cfg)
+                    except ValueError as error:
+                        logger.warning(f"rt_link：自动同步未启动。{error}")
+                if self.auto_sync is not None:
+                    if self.auto_sync.schedule == schedule:
+                        return
+                    await self.auto_sync.close()
+                    self.auto_sync = None
+                    # Another save may have arrived while the old batch finished.
+                    continue
+                if schedule is not None:
+                    self.auto_sync = AutoScoreSync(schedule, self.service, logger)
+                    self.auto_sync.start()
+                return
 
     def _make_client(self, apikey: str) -> KinokoClient:
         return KinokoClient(
@@ -260,10 +275,12 @@ class RTLinkPlugin(Star):
         )
 
     async def terminate(self):
+        self._terminating = True
         if getattr(self, "admin_api", None):
             self.admin_api.close()
-        if self.auto_sync is not None:
-            await self.auto_sync.close()
+        async with self._auto_sync_lock:
+            if self.auto_sync is not None:
+                await self.auto_sync.close()
         await self.chart_installer.close()
         try:
             self.db.close()

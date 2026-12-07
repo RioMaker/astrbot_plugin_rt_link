@@ -9,11 +9,18 @@ const state = {
   owner: null,
   pending: null,
   settingsBusy: false,
+  settingsReady: false,
 };
 const pageSize = 20;
 const dialog = $("account-dialog");
 const settingsLimit = $("ai-query-limit");
 const saveSettings = $("save-settings");
+const syncEnabled = $("auto-sync-enabled");
+const syncFrequency = $("auto-sync-frequency");
+const syncTime = $("auto-sync-time");
+const syncWeekday = $("auto-sync-weekday");
+const syncMonthDay = $("auto-sync-month-day");
+const saveSyncSettings = $("save-sync-settings");
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 function date(value) { const d = new Date(value); return value && !Number.isNaN(d.getTime()) ? dateFormat.format(d) : "尚未同步"; }
 function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
@@ -227,28 +234,63 @@ async function mutate(account, source, action, credentials = {}) {
   }
 }
 
-async function syncSettings(save = false) {
-  if (state.settingsBusy) return;
+function updateSettingsControls() {
+  const disabled = state.settingsBusy || !state.settingsReady;
+  const weekly = syncFrequency.value === "weekly";
+  const monthly = syncFrequency.value === "monthly";
+  $("sync-weekday-field").hidden = !weekly;
+  $("sync-month-day-field").hidden = !monthly;
+  syncWeekday.disabled = disabled || !weekly;
+  syncMonthDay.disabled = disabled || !monthly;
+  for (const field of [settingsLimit, saveSettings, syncEnabled, syncFrequency, syncTime, saveSyncSettings]) {
+    field.disabled = disabled;
+  }
+}
+
+async function syncSettings(section) {
+  if (state.settingsBusy || (section && !state.settingsReady)) return;
   const limit = settingsLimit.valueAsNumber;
-  if (save && (!Number.isSafeInteger(limit) || limit < 0)) {
+  if (section === "ai" && (!Number.isSafeInteger(limit) || limit < 0)) {
     notice("请输入非负整数。", true, "settings-notice");
     return;
   }
+  const id = section === "ai" ? "settings-notice" : "sync-settings-notice";
+  if (!section) notice("", false, "settings-notice");
+  const monthDay = syncMonthDay.valueAsNumber;
+  const data = section === "sync" ? {
+    auto_sync_enabled: syncEnabled.checked,
+    auto_sync_frequency: syncFrequency.value,
+    auto_sync_time: syncTime.value,
+    auto_sync_weekday: syncWeekday.value || "周一",
+    auto_sync_month_day: Number.isInteger(monthDay) && monthDay >= 1 && monthDay <= 31 ? monthDay : 1,
+  } : { ai_query_limit_per_message: limit };
   state.settingsBusy = true;
-  settingsLimit.disabled = saveSettings.disabled = true;
-  notice(save ? "正在保存配置…" : "正在读取配置…", false, "settings-notice");
+  updateSettingsControls();
+  notice(section ? "正在保存配置…" : "正在读取配置…", false, id);
   try {
-    const result = save
-      ? await bridge.apiPost("admin/settings/save", { ai_query_limit_per_message: limit })
+    const result = section
+      ? await bridge.apiPost("admin/settings/save", data)
       : await api("settings");
-    settingsLimit.value = result.ai_query_limit_per_message;
-    notice(save ? "已保存，新查询将使用这个上限。" : "", false, "settings-notice");
+    if (section !== "sync") settingsLimit.value = result.ai_query_limit_per_message;
+    if (section !== "ai") {
+      syncEnabled.checked = result.auto_sync_enabled === true;
+      syncFrequency.value = result.auto_sync_frequency;
+      syncTime.value = result.auto_sync_time;
+      syncWeekday.value = result.auto_sync_weekday;
+      syncMonthDay.value = result.auto_sync_month_day;
+    }
+    state.settingsReady = true;
+    const message = {
+      ai: "已保存，新查询将使用这个上限。",
+      sync: syncEnabled.checked ? "已保存，自动同步计划已更新。" : "已保存，自动同步已关闭。",
+    }[section];
+    notice(message || "", false, id);
   } catch (error) {
-    if (!save) settingsLimit.value = "";
-    notice(error.message || "操作失败，请重试。", true, "settings-notice");
+    if (!section) state.settingsReady = false;
+    notice(error.message || "操作失败，请重试。", true, id);
   } finally {
     state.settingsBusy = false;
-    settingsLimit.disabled = saveSettings.disabled = settingsLimit.value === "";
+    updateSettingsControls();
   }
 }
 
@@ -271,7 +313,12 @@ $("tab-settings").onclick = () => run(() => tab("settings"));
 $("refresh").onclick = () => run(() => tab(state.tab), $("refresh"));
 $("settings-form").onsubmit = (event) => {
   event.preventDefault();
-  void syncSettings(true);
+  void syncSettings("ai");
+};
+syncFrequency.onchange = updateSettingsControls;
+$("sync-settings-form").onsubmit = (event) => {
+  event.preventDefault();
+  void syncSettings("sync");
 };
 $("filters").onsubmit = (event) => {
   event.preventDefault();

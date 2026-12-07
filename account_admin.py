@@ -9,10 +9,12 @@ from functools import wraps
 
 if __package__:
     from .account_identity import BOT_NAME, BOT_OWNER_ID, QQFriendNicknames
+    from .auto_sync import AUTO_SYNC_DEFAULTS, WEEKDAYS, SyncSchedule
     from .service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
     from .source_service import SOURCE_NAMES
 else:
     from account_identity import BOT_NAME, BOT_OWNER_ID, QQFriendNicknames
+    from auto_sync import AUTO_SYNC_DEFAULTS, WEEKDAYS, SyncSchedule
     from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
     from source_service import SOURCE_NAMES
 
@@ -391,30 +393,60 @@ class AdminAPI:
         return await self.accounts.perform(await self._json_body())
 
     async def settings(self):
-        return {"ai_query_limit_per_message": self.plugin.ai_query_limit_per_message}
+        config = self.plugin.cfg
+        return {
+            "ai_query_limit_per_message": self.plugin.ai_query_limit_per_message,
+            **{
+                key: config.get(key, default)
+                for key, default in AUTO_SYNC_DEFAULTS.items()
+            },
+        }
 
     async def save_settings(self):
         data = await self._json_body()
         key = "ai_query_limit_per_message"
-        limit = data.get(key)
-        if data.keys() != {key} or type(limit) is not int or limit < 0:
-            raise AdminError("AI 每条消息的查询次数须为非负整数。")
+        update_schedule = data.keys() == AUTO_SYNC_DEFAULTS.keys()
+        if update_schedule:
+            if type(data["auto_sync_enabled"]) is not bool:
+                raise AdminError("自动同步开关须为布尔值。")
+            try:
+                schedule = SyncSchedule.from_config(data)
+            except ValueError as error:
+                raise AdminError(str(error)) from error
+            if data["auto_sync_weekday"] not in WEEKDAYS:
+                raise AdminError("每周自动同步须选择周一至周日。")
+            day = data["auto_sync_month_day"]
+            if type(day) is not int or not 1 <= day <= 31:
+                raise AdminError("每月自动同步日期须为 1 到 31 的整数。")
+            data["auto_sync_time"] = schedule.at.strftime("%H:%M")
+        elif data.keys() == {key}:
+            limit = data[key]
+            if type(limit) is not int or limit < 0:
+                raise AdminError("AI 每条消息的查询次数须为非负整数。")
+        else:
+            raise AdminError("配置字段不完整或无效。")
         config = self.plugin.cfg
         save_config = getattr(config, "save_config", None)
         if not callable(save_config):
             raise AdminError("插件配置当前无法保存。", 503)
         missing = object()
-        previous = config.get(key, missing)
-        config[key] = limit
+        previous = {field: config.get(field, missing) for field in data}
+        for field, value in data.items():
+            config[field] = value
         try:
             save_config()
         except Exception:
-            if previous is missing:
-                config.pop(key, None)
-            else:
-                config[key] = previous
+            for field, value in previous.items():
+                if value is missing:
+                    config.pop(field, None)
+                else:
+                    config[field] = value
             raise
-        return {"ai_query_limit_per_message": limit}
+        if update_schedule:
+            # Apply a saved change even if the browser leaves while a sync drains.
+            await asyncio.shield(self.plugin.apply_auto_sync_config())
+            return {field: config[field] for field in data}
+        return data
 
     async def _json_body(self):
         request = self.web.request

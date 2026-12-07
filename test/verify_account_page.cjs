@@ -37,14 +37,21 @@ async function main() {
       rows[25].name = '<img src="x" onerror="window.injected=true">';
       rows[25].sources[1].binding_origin = { kind: "private", group_id: "44556699", group_name: rows[25].name };
       let bot = derive({ owner_id: BOT, name: "可可子", is_bot: true, current_source: "kinoko", sources: [source("kinoko", false, null), source("sakura", false, null)] });
-      let aiQueryLimit = 2;
+      const settings = {
+        ai_query_limit_per_message: 2,
+        auto_sync_enabled: false,
+        auto_sync_frequency: "daily",
+        auto_sync_time: "04:00",
+        auto_sync_weekday: "周一",
+        auto_sync_month_day: 1,
+      };
       window.audit = []; window.failNext = false;
       const clone = (data) => JSON.parse(JSON.stringify(data));
       window.AstrBotPluginPage = {
         ready: async () => ({ isDark: false }),
         onContext: (handler) => { window.setTestTheme = handler; },
         apiGet: async (endpoint, query = {}) => {
-          if (endpoint === "admin/settings") return { ai_query_limit_per_message: aiQueryLimit };
+          if (endpoint === "admin/settings") return clone(settings);
           if (endpoint === "admin/account") {
             const account = clone(query.owner_id ? rows.find((r) => r.owner_id === query.owner_id) : bot);
             if (window.holdNextAccountRead) {
@@ -68,8 +75,8 @@ async function main() {
               throw new Error("配置保存失败，请重试。");
             }
             assertSettingsBody(data);
-            aiQueryLimit = data.ai_query_limit_per_message;
-            return { ai_query_limit_per_message: aiQueryLimit };
+            Object.assign(settings, data);
+            return clone(data);
           }
           window.audit.push({ endpoint, ...data });
           if (window.failNext) { window.failNext = false; throw new Error(`绑定验证失败：${data.token}`); }
@@ -85,9 +92,12 @@ async function main() {
         },
       };
       function assertSettingsBody(data) {
-        if (Object.keys(data).join() !== "ai_query_limit_per_message" || !Number.isInteger(data.ai_query_limit_per_message)) {
-          throw new Error("无效的配置请求。");
-        }
+        const keys = Object.keys(data).sort().join();
+        if (keys === "ai_query_limit_per_message" && Number.isInteger(data.ai_query_limit_per_message)) return;
+        if (keys === "auto_sync_enabled,auto_sync_frequency,auto_sync_month_day,auto_sync_time,auto_sync_weekday" &&
+            typeof data.auto_sync_enabled === "boolean" && /^\d\d:\d\d$/.test(data.auto_sync_time) &&
+            Number.isInteger(data.auto_sync_month_day) && data.auto_sync_weekday.startsWith("周")) return;
+        throw new Error("无效的配置请求。");
       }
     });
     const url = `http://127.0.0.1:${server.address().port}/`;
@@ -201,10 +211,48 @@ async function main() {
     await page.getByRole("button", { name: "刷新配置", exact: true }).click();
     await page.waitForFunction(() => !document.getElementById("refresh").disabled);
     assert.equal(await limit.inputValue(), "0");
+
+    const enabled = page.getByRole("switch", { name: "启用成绩自动同步" });
+    const frequency = page.getByLabel("自动同步频率");
+    const time = page.getByLabel("自动同步时间（北京时间）");
+    const weekday = page.getByLabel("每周同步日");
+    const monthDay = page.getByRole("spinbutton", { name: "每月同步日" });
+    const saveSync = page.getByRole("button", { name: "保存同步设置" });
+    const savedSchedule = page.getByText("已保存，自动同步计划已更新。", { exact: true });
+    assert.equal(await enabled.isChecked(), false);
+    assert.equal(await time.inputValue(), "04:00");
+    assert.equal(await weekday.isVisible(), false);
+    assert.equal(await monthDay.isVisible(), false);
+    await enabled.check();
+    await time.fill("06:35");
+    await frequency.selectOption("weekly");
+    await weekday.selectOption("周五");
+    await saveSync.click();
+    await savedSchedule.waitFor();
+    await page.getByRole("button", { name: "刷新配置", exact: true }).click();
+    await page.waitForFunction(() => !document.getElementById("refresh").disabled);
+    assert.equal(await frequency.inputValue(), "weekly");
+    assert.equal(await weekday.inputValue(), "周五");
+    assert.equal(await time.inputValue(), "06:35");
+    assert.equal(await limit.inputValue(), "0");
+    await frequency.selectOption("monthly");
+    assert.equal(await weekday.isVisible(), false);
+    await monthDay.fill("32");
+    assert.equal(await monthDay.evaluate((input) => input.checkValidity()), false);
+    await monthDay.fill("31");
+    await saveSync.click();
+    await savedSchedule.waitFor();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     await page.screenshot({ path: path.join(output, "settings-mobile-dark.png"), fullPage: true });
+    await enabled.uncheck();
+    await saveSync.click();
+    await page.getByText("已保存，自动同步已关闭。", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "刷新配置", exact: true }).click();
+    await page.waitForFunction(() => !document.getElementById("refresh").disabled);
+    assert.equal(await enabled.isChecked(), false);
+    assert.equal(await monthDay.inputValue(), "31");
     assert.deepEqual(errors, []);
-    console.log("PASS: account flows, query limit read/save/recovery, mobile and dark theme.");
+    console.log("PASS: account flows, query limit and auto-sync settings, mobile and dark theme.");
     console.log(`Screenshots: ${output}`);
   } finally { await browser.close(); await new Promise((resolve) => server.close(resolve)); }
 }

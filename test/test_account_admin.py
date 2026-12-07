@@ -10,6 +10,8 @@ from types import SimpleNamespace
 import mock_astrbot as mock
 import pytest
 
+from auto_sync import AUTO_SYNC_DEFAULTS
+
 mock.install()
 
 from test_direct_query import event, plugin
@@ -513,6 +515,9 @@ def make_web_api(router, config=None):
     star = object.__new__(main.RTLinkPlugin)
     star.service, star.context = router, context
     star.cfg = {} if config is None else config
+    star.auto_sync = None
+    star._auto_sync_lock = asyncio.Lock()
+    star._terminating = False
     api = AdminAPI(star, web)
     api.register()
     return api, web, routes
@@ -564,26 +569,36 @@ def test_dashboard_rejects_malformed_requests(system, raw, content_type, expecte
     asyncio.run(run())
 
 
+class DashboardConfig(dict):
+    saved = None
+    fail = False
+
+    def save_config(self):
+        if self.fail:
+            raise OSError("write failed")
+        self.saved = dict(self)
+
+
 def test_dashboard_query_limit_reads_saves_and_applies_current_config(system):
-    class Config(dict):
-        saved = None
-        fail = False
-
-        def save_config(self):
-            if self.fail:
-                raise OSError("write failed")
-            self.saved = dict(self)
-
     async def run():
         router, _, _, _ = system
         key = "ai_query_limit_per_message"
-        config = Config(sync_ttl=300)
+        config = DashboardConfig(sync_ttl=300)
         api, web, routes = make_web_api(router, config)
         read, save = routes[3][1], routes[4][1]
-        assert await read() == ({key: 2}, 200, {"Cache-Control": "no-store"})
+        assert await read() == (
+            {key: 2, **AUTO_SYNC_DEFAULTS},
+            200,
+            {"Cache-Control": "no-store"},
+        )
 
         for invalid in (
-            {}, {key: True}, {key: -1}, {key: "4"}, {key: 4.5}, {key: 0, "sync_ttl": 0}
+            {},
+            {key: True},
+            {key: -1},
+            {key: "4"},
+            {key: 4.5},
+            {key: 0, "sync_ttl": 0},
         ):
             web.request.raw = json.dumps(invalid).encode()
             assert (await save())[1] == 400
@@ -599,7 +614,69 @@ def test_dashboard_query_limit_reads_saves_and_applies_current_config(system):
         assert "预算已用完" in await api.plugin.get_player_overview(event())
 
         config[key] = 4
-        assert (await read())[0] == {key: 4}
+        assert (await read())[0][key] == 4
+
+    asyncio.run(run())
+
+
+def test_dashboard_auto_sync_saves_and_replaces_running_schedule(system):
+    async def run():
+        router, _, _, _ = system
+        config = DashboardConfig(ai_query_limit_per_message=4)
+        api, web, routes = make_web_api(router, config)
+        read, save = routes[3][1], routes[4][1]
+        star = api.plugin
+        weekly = {
+            **AUTO_SYNC_DEFAULTS,
+            "auto_sync_enabled": True,
+            "auto_sync_frequency": "weekly",
+            "auto_sync_weekday": "周五",
+            "auto_sync_time": "03:42",
+        }
+
+        async def post(data):
+            web.request.raw = json.dumps(data).encode()
+            return await save()
+
+        for invalid in (
+            {"auto_sync_enabled": 1},
+            {"auto_sync_time": "24:00"},
+            {"auto_sync_weekday": "周八"},
+            {"auto_sync_month_day": 32},
+            {"sync_ttl": 30},
+        ):
+            assert (await post(weekly | invalid))[1] == 400
+        assert config.saved is None and star.auto_sync is None
+
+        try:
+            assert (await post(weekly))[:2] == (weekly, 200)
+            first = star.auto_sync
+            assert first.schedule.weekday == 4
+            assert first.schedule.at.isoformat(timespec="minutes") == "03:42"
+            assert config.saved == {"ai_query_limit_per_message": 4, **weekly}
+            assert (await post(weekly))[1] == 200 and star.auto_sync is first
+
+            monthly = weekly | {
+                "auto_sync_frequency": "monthly",
+                "auto_sync_month_day": 31,
+            }
+            config.fail = True
+            assert (await post(monthly))[1] == 500
+            assert config["auto_sync_frequency"] == "weekly"
+            assert star.auto_sync is first and not first._stop.is_set()
+            config.fail = False
+            assert (await post(monthly))[:2] == (monthly, 200)
+            assert first._task.done()
+            second = star.auto_sync
+            assert second.schedule.month_day == 31
+
+            disabled = monthly | {"auto_sync_enabled": False}
+            assert (await post(disabled))[:2] == (disabled, 200)
+            assert second._task.done() and star.auto_sync is None
+            assert (await read())[0] == {"ai_query_limit_per_message": 4, **disabled}
+        finally:
+            if star.auto_sync is not None:
+                await star.auto_sync.close()
 
     asyncio.run(run())
 

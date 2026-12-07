@@ -5,5 +5,14 @@
 .list-notice{margin:0 24px 18px;color:var(--danger);font-size:13px;line-height:1.65;overflow-wrap:anywhere}
 .settings-note{margin:0 24px 18px;overflow-wrap:anywhere}
 .settings-note.error{color:var(--danger)}
+#settings-panel{display:grid;gap:16px}
+.sync-settings-form{display:grid;gap:12px;padding:20px 24px 24px}
+.sync-toggle{display:flex;align-items:center;gap:8px;font-size:14px;color:inherit}
+.sync-toggle input{width:1.15em;height:1.15em;margin:0;accent-color:var(--accent)}
+.sync-settings-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr));gap:12px;align-items:start;max-width:720px}
+.sync-settings-form button{justify-self:start}
+.settings-status{overflow-wrap:anywhere}
+.settings-status.error{color:var(--danger)}
+@media(max-width:760px){.sync-settings-form{padding:18px}}
 .user-identity .name,.origin-entry{display:block;min-width:7rem;max-width:15rem;white-space:normal;overflow-wrap:anywhere}
 .origin-entry+.origin-entry{margin-top:6px}
