@@ -99,6 +99,25 @@ def test_stats_and_multi_song_comparison_use_one_analysis_and_one_tool_call():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("configured, allowed", [(3, 3), (0, 0), (-1, 2), ("invalid", 2)])
+def test_ai_query_limit_from_plugin_config(configured, allowed):
+    async def run():
+        service, loads = make_service()
+        plugin, ev = make_plugin(service), event()
+        plugin.cfg = {"ai_query_limit_per_message": configured}
+
+        for days in range(1, allowed + 1):
+            requests = [query("get_recent_scores", days=days)]
+            result = json.loads(await plugin.query_rtlink(ev, requests))
+            assert result["results"][0]["status"] == "completed"
+            assert "复用已有结果" in await plugin.query_rtlink(ev, requests)
+
+        assert "预算已用完" in await plugin.get_player_overview(ev)
+        assert loads == ["qq"] * allowed
+
+    asyncio.run(run())
+
+
 def test_composite_search_preserves_zero_filters_scope_and_rank_routes():
     async def run():
         service, loads = make_service()

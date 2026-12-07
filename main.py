@@ -79,6 +79,7 @@ PLUGIN_AUTHOR = "Rio"
 PLUGIN_DESC = "太鼓达人成绩查询、AI v2 Rating 与菌菌 / Sakura 账号管理"
 PLUGIN_VERSION = "v0.22.1"
 
+DEFAULT_AI_QUERY_LIMIT = 2
 BINDINGS_KEY = "bindings"
 BIND_PRIVATE_MESSAGE = "请在私聊中发送绑定指令，避免在群聊公开凭据。"
 
@@ -600,7 +601,10 @@ class RTLinkPlugin(Star):
         async with state["lock"]:
             if key in state["seen"]:
                 return "本次请求已提供该查询材料，请复用已有结果直接回答，不要重复调用。"
-            if state["calls"] >= 2:
+            limit = getattr(self, "cfg", {}).get("ai_query_limit_per_message")
+            if type(limit) is not int or limit < 0:
+                limit = DEFAULT_AI_QUERY_LIMIT
+            if state["calls"] >= limit:
                 return "本次请求的 RTLink 查询预算已用完，请根据已有材料回答，说明仍缺少的依据。"
             state["calls"] += 1
             started = time.perf_counter()

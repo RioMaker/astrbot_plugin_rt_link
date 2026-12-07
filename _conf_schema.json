@@ -23,6 +23,12 @@
     "hint": "建议 300~3600",
     "default": 300
   },
+  "ai_query_limit_per_message": {
+    "description": "AI 每条消息的 RTLink 查询次数上限",
+    "type": "int",
+    "hint": "填写非负整数。0 表示停用 AI 查询，批量查询算 1 次，重复查询不计次。",
+    "default": 2
+  },
   "storage_quota_mb": {
     "description": "每个数据源的本地存储配额（MiB），用于空间监管",
     "type": "int",
