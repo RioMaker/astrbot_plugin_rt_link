@@ -330,6 +330,8 @@ class AdminAPI:
             ("users", self.users, "GET"),
             ("account", self.account, "GET"),
             ("action", self.action, "POST"),
+            ("settings", self.settings, "GET"),
+            ("settings/save", self.save_settings, "POST"),
         ):
             wrapped = self.guard(handler)
             # Metadata/register name is rt_link, not the repository directory name.
@@ -386,6 +388,35 @@ class AdminAPI:
         )
 
     async def action(self):
+        return await self.accounts.perform(await self._json_body())
+
+    async def settings(self):
+        return {"ai_query_limit_per_message": self.plugin.ai_query_limit_per_message}
+
+    async def save_settings(self):
+        data = await self._json_body()
+        key = "ai_query_limit_per_message"
+        limit = data.get(key)
+        if data.keys() != {key} or type(limit) is not int or limit < 0:
+            raise AdminError("AI 每条消息的查询次数须为非负整数。")
+        config = self.plugin.cfg
+        save_config = getattr(config, "save_config", None)
+        if not callable(save_config):
+            raise AdminError("插件配置当前无法保存。", 503)
+        missing = object()
+        previous = config.get(key, missing)
+        config[key] = limit
+        try:
+            save_config()
+        except Exception:
+            if previous is missing:
+                config.pop(key, None)
+            else:
+                config[key] = previous
+            raise
+        return {"ai_query_limit_per_message": limit}
+
+    async def _json_body(self):
         request = self.web.request
         if (request.content_type or "").split(";", 1)[0].strip() != "application/json":
             raise AdminError("请使用 JSON 请求。", 415)
@@ -398,7 +429,7 @@ class AdminAPI:
             raise AdminError("请求须为有效 JSON。") from error
         if not isinstance(data, dict):
             raise AdminError("请求须为 JSON 对象。")
-        return await self.accounts.perform(data)
+        return data
 
 
 def register_admin_api(plugin):

@@ -487,7 +487,7 @@ def test_llm_cannot_choose_arbitrary_owner(system, tmp_path, target):
     asyncio.run(run())
 
 
-def make_web_api(router):
+def make_web_api(router, config=None):
     request = SimpleNamespace(
         username="admin", headers={}, content_type="application/json", query={}
     )
@@ -510,7 +510,10 @@ def make_web_api(router):
     context = SimpleNamespace(
         registered_web_apis=routes, register_web_api=lambda *args: routes.append(args)
     )
-    api = AdminAPI(SimpleNamespace(service=router, context=context), web)
+    star = object.__new__(main.RTLinkPlugin)
+    star.service, star.context = router, context
+    star.cfg = {} if config is None else config
+    api = AdminAPI(star, web)
     api.register()
     return api, web, routes
 
@@ -523,6 +526,8 @@ def test_dashboard_auth_no_store_and_unload(system):
             "/rt_link/admin/users",
             "/rt_link/admin/account",
             "/rt_link/admin/action",
+            "/rt_link/admin/settings",
+            "/rt_link/admin/settings/save",
         ]
         users = routes[0][1]
         assert (await users())[2] == {"Cache-Control": "no-store"}
@@ -530,7 +535,7 @@ def test_dashboard_auth_no_store_and_unload(system):
         assert all([(await route[1]())[1] == 401 for route in routes])
         web.request.username = "admin"
         web.request.headers = {"Sec-Fetch-Site": "cross-site"}
-        assert (await users())[1] == 403
+        assert all([(await route[1]())[1] == 403 for route in routes])
         web.request.headers = {}
         api.close()
         assert not routes and (await users())[1] == 503
@@ -553,8 +558,48 @@ def test_dashboard_rejects_malformed_requests(system, raw, content_type, expecte
         router, _, kinoko, sakura = system
         _, web, routes = make_web_api(router)
         web.request.raw, web.request.content_type = raw, content_type
-        assert (await routes[-1][1]())[1] == expected
+        assert (await routes[2][1]())[1] == expected
         assert kinoko.calls == sakura.calls == 0
+
+    asyncio.run(run())
+
+
+def test_dashboard_query_limit_reads_saves_and_applies_current_config(system):
+    class Config(dict):
+        saved = None
+        fail = False
+
+        def save_config(self):
+            if self.fail:
+                raise OSError("write failed")
+            self.saved = dict(self)
+
+    async def run():
+        router, _, _, _ = system
+        key = "ai_query_limit_per_message"
+        config = Config(sync_ttl=300)
+        api, web, routes = make_web_api(router, config)
+        read, save = routes[3][1], routes[4][1]
+        assert await read() == ({key: 2}, 200, {"Cache-Control": "no-store"})
+
+        for invalid in (
+            {}, {key: True}, {key: -1}, {key: "4"}, {key: 4.5}, {key: 0, "sync_ttl": 0}
+        ):
+            web.request.raw = json.dumps(invalid).encode()
+            assert (await save())[1] == 400
+        assert config.saved is None
+
+        web.request.raw = b'{"ai_query_limit_per_message": 0}'
+        config.fail = True
+        assert (await save())[1] == 500
+        assert key not in config
+        config.fail = False
+        assert (await save())[:2] == ({key: 0}, 200)
+        assert config.saved == {"sync_ttl": 300, key: 0}
+        assert "预算已用完" in await api.plugin.get_player_overview(event())
+
+        config[key] = 4
+        assert (await read())[0] == {key: 4}
 
     asyncio.run(run())
 
@@ -605,7 +650,7 @@ def test_plugin_wires_persistent_stores_and_routes_and_cleans_up(tmp_path, monke
         assert star.admin_api is not None
         await star.service.known_store.save({"user": {"kinoko": {"player_id": "123"}}})
         assert "known_accounts" in star._kv
-        assert len(context.registered_web_apis) == 3
+        assert len(context.registered_web_apis) == 5
         await star.terminate()
         assert not context.registered_web_apis
 

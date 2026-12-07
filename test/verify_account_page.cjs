@@ -37,12 +37,14 @@ async function main() {
       rows[25].name = '<img src="x" onerror="window.injected=true">';
       rows[25].sources[1].binding_origin = { kind: "private", group_id: "44556699", group_name: rows[25].name };
       let bot = derive({ owner_id: BOT, name: "可可子", is_bot: true, current_source: "kinoko", sources: [source("kinoko", false, null), source("sakura", false, null)] });
+      let aiQueryLimit = 2;
       window.audit = []; window.failNext = false;
       const clone = (data) => JSON.parse(JSON.stringify(data));
       window.AstrBotPluginPage = {
         ready: async () => ({ isDark: false }),
         onContext: (handler) => { window.setTestTheme = handler; },
         apiGet: async (endpoint, query = {}) => {
+          if (endpoint === "admin/settings") return { ai_query_limit_per_message: aiQueryLimit };
           if (endpoint === "admin/account") {
             const account = clone(query.owner_id ? rows.find((r) => r.owner_id === query.owner_id) : bot);
             if (window.holdNextAccountRead) {
@@ -60,6 +62,15 @@ async function main() {
           return clone({ items: filtered.slice((p - 1) * size, p * size), total: filtered.length, page: p, page_size: size, stats: { total: 26, bound: 26, unbound: 0 } });
         },
         apiPost: async (endpoint, data) => {
+          if (endpoint === "admin/settings/save") {
+            if (window.failSettingsSave) {
+              window.failSettingsSave = false;
+              throw new Error("配置保存失败，请重试。");
+            }
+            assertSettingsBody(data);
+            aiQueryLimit = data.ai_query_limit_per_message;
+            return { ai_query_limit_per_message: aiQueryLimit };
+          }
           window.audit.push({ endpoint, ...data });
           if (window.failNext) { window.failNext = false; throw new Error(`绑定验证失败：${data.token}`); }
           const row = data.owner_id === BOT ? bot : rows.find((r) => r.owner_id === data.owner_id);
@@ -73,6 +84,11 @@ async function main() {
           return clone({ message: "操作完成", account: updated });
         },
       };
+      function assertSettingsBody(data) {
+        if (Object.keys(data).join() !== "ai_query_limit_per_message" || !Number.isInteger(data.ai_query_limit_per_message)) {
+          throw new Error("无效的配置请求。");
+        }
+      }
     });
     const url = `http://127.0.0.1:${server.address().port}/`;
     await page.goto(url);
@@ -165,8 +181,30 @@ async function main() {
     await page.setViewportSize({ width: 390, height: 844 });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     await page.screenshot({ path: path.join(output, "bot-mobile-dark.png"), fullPage: true });
+    await page.getByRole("button", { name: "配置", exact: true }).click();
+    const limit = page.getByRole("spinbutton", { name: "每条消息的查询次数上限" });
+    const save = page.getByRole("button", { name: "保存配置", exact: true });
+    await limit.waitFor();
+    await page.waitForFunction(() => document.getElementById("ai-query-limit").value === "2");
+    await limit.fill("-1");
+    assert.equal(await limit.evaluate((input) => input.checkValidity()), false);
+    await limit.fill("4");
+    await page.evaluate(() => { window.failSettingsSave = true; });
+    await save.click();
+    await page.locator("#settings-notice.error").waitFor();
+    assert.equal(await limit.inputValue(), "4");
+    await save.click();
+    await page.waitForFunction(() => document.getElementById("settings-notice").textContent.startsWith("已保存"));
+    await limit.fill("0");
+    await save.click();
+    await page.waitForFunction(() => document.getElementById("settings-notice").textContent.startsWith("已保存"));
+    await page.getByRole("button", { name: "刷新配置", exact: true }).click();
+    await page.waitForFunction(() => !document.getElementById("refresh").disabled);
+    assert.equal(await limit.inputValue(), "0");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await page.screenshot({ path: path.join(output, "settings-mobile-dark.png"), fullPage: true });
     assert.deepEqual(errors, []);
-    console.log("PASS: pagination recovery, search, dialog request ordering, bind/sync/switch/unbind, credential clearing, failed save, XSS, mobile and dark theme.");
+    console.log("PASS: account flows, query limit read/save/recovery, mobile and dark theme.");
     console.log(`Screenshots: ${output}`);
   } finally { await browser.close(); await new Promise((resolve) => server.close(resolve)); }
 }

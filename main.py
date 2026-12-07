@@ -626,6 +626,13 @@ class RTLinkPlugin(Star):
 
         return await self._run_ai_tool(event, (*key, target), query)
 
+    @property
+    def ai_query_limit_per_message(self):
+        limit = getattr(self, "cfg", {}).get("ai_query_limit_per_message")
+        if type(limit) is int and limit >= 0:
+            return limit
+        return DEFAULT_AI_QUERY_LIMIT
+
     async def _run_ai_tool(self, event, key, producer, max_chars=2500):
         """Per-message budget and deduplication, isolated from ordinary commands."""
         state = getattr(event, "_rtlink_ai_state", None)
@@ -635,10 +642,7 @@ class RTLinkPlugin(Star):
         async with state["lock"]:
             if key in state["seen"]:
                 return "本次请求已提供该查询材料，请复用已有结果直接回答，不要重复调用。"
-            limit = getattr(self, "cfg", {}).get("ai_query_limit_per_message")
-            if type(limit) is not int or limit < 0:
-                limit = DEFAULT_AI_QUERY_LIMIT
-            if state["calls"] >= limit:
+            if state["calls"] >= self.ai_query_limit_per_message:
                 return "本次请求的 RTLink 查询预算已用完，请根据已有材料回答，说明仍缺少的依据。"
             state["calls"] += 1
             started = time.perf_counter()

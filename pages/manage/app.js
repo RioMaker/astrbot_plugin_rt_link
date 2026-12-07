@@ -8,9 +8,12 @@ const state = {
   accountVersion: 0,
   owner: null,
   pending: null,
+  settingsBusy: false,
 };
 const pageSize = 20;
 const dialog = $("account-dialog");
+const settingsLimit = $("ai-query-limit");
+const saveSettings = $("save-settings");
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 function date(value) { const d = new Date(value); return value && !Number.isNaN(d.getTime()) ? dateFormat.format(d) : "尚未同步"; }
 function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
@@ -224,18 +227,52 @@ async function mutate(account, source, action, credentials = {}) {
   }
 }
 
+async function syncSettings(save = false) {
+  if (state.settingsBusy) return;
+  const limit = settingsLimit.valueAsNumber;
+  if (save && (!Number.isSafeInteger(limit) || limit < 0)) {
+    notice("请输入非负整数。", true, "settings-notice");
+    return;
+  }
+  state.settingsBusy = true;
+  settingsLimit.disabled = saveSettings.disabled = true;
+  notice(save ? "正在保存配置…" : "正在读取配置…", false, "settings-notice");
+  try {
+    const result = save
+      ? await bridge.apiPost("admin/settings/save", { ai_query_limit_per_message: limit })
+      : await api("settings");
+    settingsLimit.value = result.ai_query_limit_per_message;
+    notice(save ? "已保存，新查询将使用这个上限。" : "", false, "settings-notice");
+  } catch (error) {
+    if (!save) settingsLimit.value = "";
+    notice(error.message || "操作失败，请重试。", true, "settings-notice");
+  } finally {
+    state.settingsBusy = false;
+    settingsLimit.disabled = saveSettings.disabled = settingsLimit.value === "";
+  }
+}
+
 async function tab(name) {
   state.tab = name;
   if (name !== "users") state.accountVersion++;
-  for (const key of ["users", "bot"]) {
+  for (const key of ["users", "bot", "settings"]) {
     $(`${key}-panel`).hidden = key !== name;
     if (key === name) $(`tab-${key}`).setAttribute("aria-current", "page"); else $(`tab-${key}`).removeAttribute("aria-current");
   }
-  await (name === "users" ? loadUsers() : loadBot());
+  $("account-footnote").hidden = name === "settings";
+  $("refresh").textContent = name === "settings" ? "刷新配置" : "刷新记录";
+  if (name === "settings") notice("", false, "notice");
+  const load = { users: loadUsers, bot: loadBot, settings: syncSettings }[name];
+  await load();
 }
 $("tab-users").onclick = () => run(() => tab("users"));
 $("tab-bot").onclick = () => run(() => tab("bot"));
+$("tab-settings").onclick = () => run(() => tab("settings"));
 $("refresh").onclick = () => run(() => tab(state.tab), $("refresh"));
+$("settings-form").onsubmit = (event) => {
+  event.preventDefault();
+  void syncSettings(true);
+};
 $("filters").onsubmit = (event) => {
   event.preventDefault();
   const filters = { q: $("search").value.trim(), source: $("source").value, status: $("status").value };

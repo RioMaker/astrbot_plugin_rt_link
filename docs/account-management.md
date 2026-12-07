@@ -34,7 +34,7 @@ v0.22.0 新增 AstrBot 插件管理页。更新插件后重载，在插件详情
 
 组合查询结果的 `subject` 标明查询对象。快捷工具的可可子结果带对象前缀。可可子未绑定时，组合查询仍可返回公共段位、谱面、公共谱面库和来源状态，玩家成绩子项分别提示绑定方法。单曲快捷查询也会返回可用的公共谱面。AI 工具只读，玩家查询对象限于当前发言者和可可子。公共 `query_dan_course` 无需选择玩家。
 
-同一消息仍最多两次查询，`caller` 与 `bot` 的相同查询分别计数，允许用两次调用比较双方。升级后需刷新宿主的工具定义（重载插件；必要时开启新会话），使模型看到 `target` 参数。原有手动命令继续作用于发言者。
+同一条消息默认允许两次查询，`caller` 与 `bot` 的相同查询分别计数。打开管理页的「配置」，设置「每条消息的查询次数上限」并保存。这个值与 AstrBot 插件配置中的 `ai_query_limit_per_message` 共用，填 `0` 可停用 AI 查询。保存后，后续查询立即使用新上限。
 
 ## 用户列表与管理
 
@@ -53,7 +53,7 @@ v0.22.0 新增 AstrBot 插件管理页。更新插件后重载，在插件详情
 
 沿用 `bindings`、`bindings_sakura`、`active_sources` 及原数据库，不迁移或删除已有数据。新增页面静态文件在 `pages/manage/`，通过新旧 Bridge 名称兼容宿主可视化视图。
 
-管理 API 路由以插件元数据名称 `rt_link` 为前缀：`/rt_link/admin/users`、`/rt_link/admin/account`、`/rt_link/admin/action`。仅接受宿主提供的已登录 Dashboard 身份，拒绝无登录态及跨站请求；列表、详情、操作响应都不包含 Token，业务异常不回传上游异常原文。Token 仅在保存时通过 Bridge 发送，页面不使用 LocalStorage 保存凭据。
+管理 API 路由使用 `/rt_link/admin/` 前缀，包含 `users`、`account`、`action`、`settings` 和 `settings/save`。仅接受宿主提供的已登录 Dashboard 身份，拒绝无登录态及跨站请求。列表、详情和操作响应均省略 Token，业务异常省略上游异常原文。Token 仅在保存时通过 Bridge 发送。
 
 ## 本地验证
 

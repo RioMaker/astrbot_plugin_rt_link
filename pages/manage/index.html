@@ -15,6 +15,7 @@
     <nav aria-label="账号管理导航">
       <button id="tab-users" type="button" aria-current="page">用户列表</button>
       <button id="tab-bot" type="button">可可子账号</button>
+      <button id="tab-settings" type="button">配置</button>
     </nav>
     <p id="notice" role="status" aria-live="polite" hidden></p>
     <section id="users-panel" aria-labelledby="tab-users">
@@ -40,7 +41,18 @@
       <div class="bot-intro"><div class="avatar" aria-hidden="true">可</div><div><h2>可可子的成绩表</h2><p class="muted">可可子使用自己的绑定查询成绩、Rating 和练习建议。</p></div></div>
       <div id="bot-account" class="account-content"><p class="empty">正在读取可可子账号…</p></div>
     </section>
-    <p class="footnote">点击「同步成绩」拉取指定来源的最新成绩并计算 Rating。</p>
+    <section id="settings-panel" class="panel" aria-labelledby="tab-settings" hidden>
+      <div class="section-title"><h2>AI 查询设置</h2></div>
+      <form id="settings-form" class="filters">
+        <label>每条消息的查询次数上限
+          <input id="ai-query-limit" type="number" min="0" step="1" required disabled aria-describedby="settings-help">
+        </label>
+        <button id="save-settings" type="submit" disabled>保存配置</button>
+      </form>
+      <p id="settings-help" class="settings-note muted">填 0 可停用 AI 查询。一次批量调用计 1 次。</p>
+      <p id="settings-notice" class="settings-note muted" role="status" hidden></p>
+    </section>
+    <p id="account-footnote" class="footnote">点击「同步成绩」拉取指定来源的最新成绩并计算 Rating。</p>
   </main>
   <dialog id="account-dialog" aria-labelledby="dialog-title">
     <div class="dialog-heading"><h2 id="dialog-title">用户详情</h2><button id="close-dialog" type="button" class="secondary">关闭</button></div>
