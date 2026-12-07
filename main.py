@@ -239,7 +239,6 @@ class RTLinkPlugin(Star):
         )
         self.binding_chat = BindingChat()
         self.admin_api = register_admin_api(self)
-
         self.auto_sync = None
 
     async def initialize(self):
@@ -252,6 +251,7 @@ class RTLinkPlugin(Star):
             return
         self.auto_sync = AutoScoreSync(schedule, self.service, logger)
         self.auto_sync.start()
+
     def _make_client(self, apikey: str) -> KinokoClient:
         return KinokoClient(
             apikey,
@@ -262,9 +262,9 @@ class RTLinkPlugin(Star):
     async def terminate(self):
         if getattr(self, "admin_api", None):
             self.admin_api.close()
-        await self.chart_installer.close()
         if self.auto_sync is not None:
             await self.auto_sync.close()
+        await self.chart_installer.close()
         try:
             self.db.close()
             self.sakura_db.close()
