@@ -357,6 +357,12 @@ class ChartLibraryInstaller:
             if force:
                 self.library.invalidate()
             current = await self._worker(self.library.status)
+            if (not force and not self.url and current.get("configurationIndexVersion")
+                    and current.get("configurationSourceBuildId") == self.spec["buildId"]):
+                self._state = "ready"
+                self._pointer_signature = self._signature()
+                self._next_retry = 0
+                return
             if current["available"] and current["buildId"] == self.spec["buildId"]:
                 try:
                     await self._worker(

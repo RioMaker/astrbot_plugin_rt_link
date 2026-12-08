@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sys
 from contextvars import ContextVar
+from fractions import Fraction
 
 if __package__:
     from .dan_query import query_dan_courses_text
@@ -427,3 +429,119 @@ def render_result(batch, attachment=None):
         largest["preview"] = value[: len(value) // 2]
         rendered = dumps(preview)
     return rendered
+
+
+# This subset uses only the pinned public chart library. The player operations
+# above may sync a binding and are deliberately absent from the declarative runner.
+CONFIGURATION_PARAMETERS = {
+    "pattern": "4–24 个击打，1/3/d 咚、2/4/k 咔、G/b 双色。",
+    "gaps": "相邻击打的拍间距数组，以四分音符为 1，例如 [\"1/4\", \"1/2\", \"1/4\"]。",
+    "bpm": "显式配色的参考 BPM，30–1000。提供后比较真实击速。",
+    "song_name": "曲名、别名、歌曲 ID 或候选 ese: 谱面键。",
+    "level": "参考谱面的难度，鬼/里或 4/5。",
+    "route": "参考谱面的路线，N/E/M/single，缺省用参考路线。",
+    "build_id": "谱面库 buildId，使用 ese: 谱面键时必填。",
+    "start_measure": "参考配置的起始小节，从 1 起算。",
+    "start_tap": "起始小节内的击打序号，从 1 起算，默认 1。",
+    "notes": "参考片段的击打数，4–24，默认 8。",
+    "match_level": "结果难度，鬼/里或 4/5，缺省不限。",
+    "limit": "每步返回条数，1–8，默认 5。",
+}
+_REFERENCE_ARGS = ("song_name", "level", "route", "build_id")
+_PATTERN_ARGS = ("pattern", "gaps", "bpm", *_REFERENCE_ARGS, "start_measure", "start_tap", "notes")
+CONFIGURATION_ACTIONS = {
+    "find_configuration": ("查询配置", (*_PATTERN_ARGS, "match_level", "limit")),
+    "similar_configuration": ("相似配置", (*_PATTERN_ARGS, "match_level", "limit")),
+    "near_difficulty": ("近似难度曲", (*_REFERENCE_ARGS, "match_level", "limit")),
+}
+
+
+def configuration_parameters(args):
+    """Normalize only the bounded input vocabulary used by local configuration actions."""
+    if not isinstance(args, dict) or set(args) - CONFIGURATION_PARAMETERS.keys():
+        raise ValueError("查询包含未授权的参数。")
+    clean = dict(args)
+    for key, value in args.items():
+        if key in ("level", "match_level"):
+            levels = {"鬼": 4, "里": 5, "表": 4, "4": 4, "5": 5, 4: 4, 5: 5}
+            if type(value) not in (int, str) or value not in levels:
+                raise ValueError(f"{key} 需要鬼/里或 4/5。")
+            clean[key] = levels[value]
+        elif key in ("limit", "notes", "start_measure", "start_tap"):
+            low, high = {"limit": (1, 8), "notes": (4, 24),
+                         "start_measure": (1, 10000), "start_tap": (1, 10000)}[key]
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError(f"{key} 需要 {low}–{high} 的整数。")
+        elif key == "bpm":
+            if type(value) not in (int, float) or not 30 <= value <= 1000:
+                raise ValueError("bpm 需要 30–1000 的数字。")
+        elif key == "gaps":
+            if not isinstance(value, list) or not 3 <= len(value) <= 23:
+                raise ValueError("gaps 需要 3–23 个拍间距。")
+            clean[key] = []
+            for raw in value:
+                if type(raw) not in (str, int, float) or not re.fullmatch(
+                    r"[0-9]{1,6}(?:[./][0-9]{1,8})?", str(raw)
+                ):
+                    raise ValueError("gaps 项须为正数或分数字符串。")
+                try:
+                    gap = Fraction(str(raw))
+                    if not Fraction(1, 192) <= gap <= 64 or gap.denominator > 65536:
+                        raise ValueError
+                except (ValueError, ZeroDivisionError) as error:
+                    raise ValueError("gaps 项须为 1/192–64 的拍间距，分母最多 65536。") from error
+                clean[key].append(str(gap))
+        elif not isinstance(value, str) or not 1 <= len(value.strip()) <= 200:
+            raise ValueError(f"{key} 需要非空文本，至多 200 字符。")
+        elif key == "pattern":
+            pattern = re.sub(r"[\s,，]+", "", value.lower()).translate(str.maketrans("1234g", "dkdkb"))
+            if not re.fullmatch(r"[dkb]{4,24}", pattern):
+                raise ValueError("pattern 需要 4–24 个咚/咔/双色码（d/k/b 或 1/2/G）。")
+            clean[key] = pattern
+        elif key == "build_id":
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", value):
+                raise ValueError("build_id 格式无效。")
+        elif key == "route":
+            route = {"n": "N", "e": "E", "m": "M", "single": "single",
+                     "普通": "N", "玄人": "E", "达人": "M"}.get(value.strip().lower())
+            if route is None:
+                raise ValueError("route 为 N、E、M 或 single。")
+            clean[key] = route
+        else:
+            clean[key] = value.strip()
+    return clean
+
+
+def configuration_arguments(action, args):
+    if (
+        not isinstance(action, str)
+        or action not in CONFIGURATION_ACTIONS
+        or not isinstance(args, dict)
+        or set(args) - set(CONFIGURATION_ACTIONS[action][1])
+    ):
+        raise ValueError("查询动作或参数不在公共谱面白名单内。")
+    args = configuration_parameters(args)
+    if "pattern" in args:
+        if set(args) - {"pattern", "gaps", "bpm", "match_level", "limit", "build_id"}:
+            raise ValueError("显式配色与参考谱面/小节请分开查询。")
+        count = len(args["pattern"]) - 1
+        gaps = args.setdefault("gaps", ["1/4"] * count)
+        if len(gaps) != count:
+            raise ValueError("gaps 项数须比击打数少 1。")
+    else:
+        if not args.get("song_name") or (action != "near_difficulty" and "start_measure" not in args):
+            raise ValueError("请填写配色，或填写参考曲名与起始小节。近似难度曲只需要参考曲名。")
+        if "gaps" in args or "bpm" in args:
+            raise ValueError("gaps 和 bpm 仅与显式配色一起使用。")
+        if args["song_name"].startswith("ese:") and "build_id" not in args:
+            raise ValueError("使用 ese: 谱面键时必须填写候选结果的 buildId（参数 build_id）。")
+    return args
+
+
+def run_configuration_actions(library, actions):
+    if __package__:
+        from .configuration_search import search
+    else:
+        from configuration_search import search
+    checked = [(name, configuration_arguments(name, args)) for name, args in actions]
+    return search(library, checked)

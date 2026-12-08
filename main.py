@@ -11,6 +11,7 @@ import re
 import time
 import unicodedata
 import uuid
+from copy import copy
 from pathlib import Path
 
 from astrbot.api import logger
@@ -36,6 +37,8 @@ if __package__:
     )
     from .dan_query import match_rank, match_region, query_dan_courses_text
     from .leaderboards import LeaderboardPublisher
+    from .query_drafts import DraftGenerator, TOOL_DESCRIPTION, TOOL_NAME, TOOL_PARAMETERS
+    from .registered_queries import QueryError, QueryExecutor, QueryRegistry, render_group_result
     from .sakura_client import SakuraClient
     from .score_rank import (
         empty_rolls,
@@ -65,6 +68,8 @@ else:
     )
     from dan_query import match_rank, match_region, query_dan_courses_text
     from leaderboards import LeaderboardPublisher
+    from query_drafts import DraftGenerator, TOOL_DESCRIPTION, TOOL_NAME, TOOL_PARAMETERS
+    from registered_queries import QueryError, QueryExecutor, QueryRegistry, render_group_result
     from sakura_client import SakuraClient
     from score_rank import (
         empty_rolls,
@@ -84,6 +89,7 @@ PLUGIN_DESC = "太鼓达人成绩查询、AI v2 Rating 与菌菌 / Sakura 账号
 PLUGIN_VERSION = "v0.22.1"
 
 DEFAULT_AI_QUERY_LIMIT = 2
+REGISTERED_QUERY_TOOL = "query_rtlink_registered"
 BINDINGS_KEY = "bindings"
 BIND_PRIVATE_MESSAGE = "请在私聊中发送绑定指令，避免在群聊公开凭据。"
 
@@ -241,6 +247,9 @@ class RTLinkPlugin(Star):
         )
         self.leaderboards = LeaderboardPublisher(self.context, kinoko_service, self.data_dir, logger)
         self.binding_chat = BindingChat()
+        self.query_registry = QueryRegistry(self.data_dir / "registered_queries.sqlite3")
+        self.query_executor = QueryExecutor(self.query_registry, library)
+        self.query_drafts = DraftGenerator(self.query_registry, self.context, self.cfg)
         self.admin_api = register_admin_api(self)
         self.auto_sync = None
         self._auto_sync_lock = asyncio.Lock()
@@ -678,6 +687,117 @@ class RTLinkPlugin(Star):
                         f"elapsed={time.perf_counter() - started:.3f}s")
             return result
 
+    @property
+    def registered_query_limit(self):
+        limit = self.cfg.get("registered_query_limit_per_message", 1)
+        return limit if type(limit) is int and 0 <= limit <= 3 else 1
+
+    def _registered_group_allowed(self, event):
+        allowed = getattr(event, "plugins_name", None)
+        return (
+            bool(event.get_group_id()) and not event.is_private_chat()
+            and (allowed is None or "*" in allowed or PLUGIN_NAME in allowed)
+            and self.ai_query_limit_per_message > 0 and self.registered_query_limit > 0
+        )
+
+    @filter.on_llm_request(priority=-50)
+    async def registered_query_catalog(self, event, request):
+        event._rtlink_registered_allowed = False
+        event._rtlink_registered_ids = frozenset()
+        event._rtlink_draft_allowed = False
+        tools = request.func_tool
+        if tools is None:
+            return
+        stable = tools.get_tool(REGISTERED_QUERY_TOOL)
+        if stable is None and tools.get_tool(TOOL_NAME) is None:
+            return
+        # Some host requests share a ToolSet with their persona. Keep mutations local.
+        tools = copy(tools)
+        tools.tools = list(tools.tools)
+        request.func_tool = tools
+        tools.remove_tool(TOOL_NAME)
+        if stable is None or not self._registered_group_allowed(event) or not stable.active:
+            tools.remove_tool(REGISTERED_QUERY_TOOL)
+            return
+        available = await asyncio.to_thread(self.query_registry.list, True)
+        if available:
+            event._rtlink_registered_allowed = True
+            event._rtlink_registered_ids = frozenset(row["definition"]["id"] for row in available)
+            stable = copy(stable)
+            entries = []
+            for row in available:
+                definition = row["definition"]
+                actions = sorted({step["action"] for step in definition["steps"]})
+                parameters = sorted({key for step in definition["steps"] for key in step["inputs"]})
+                entries.append(f"{definition['id']} ({'/'.join(actions)}) [{','.join(parameters)}]")
+            stable.description += "\n已启用查询 ID（动作）[可传入参数]：" + "；".join(entries)
+            stable.parameters = {**(stable.parameters or {}), "additionalProperties": False,
+                                 "required": ["query_id", "args"]}
+            tools.add_tool(stable)
+        else:
+            tools.remove_tool(REGISTERED_QUERY_TOOL)
+        if self.query_drafts.provider:
+            event._rtlink_draft_allowed = True
+            tools.add_tool(type(stable)(
+                name=TOOL_NAME, description=TOOL_DESCRIPTION, parameters=TOOL_PARAMETERS,
+                handler=self.draft_rtlink_query, handler_module_path=stable.handler_module_path,
+            ))
+
+    def _consume_registered_call(self, event, flag):
+        if not getattr(event, flag, False) or not self._registered_group_allowed(event):
+            raise QueryError("当前会话无权使用此 RTLink 工具。", 403)
+        calls = getattr(event, "_rtlink_registered_calls", 0)
+        if calls >= self.registered_query_limit:
+            raise QueryError("本条消息的登记查询次数已用完。", 429)
+        event._rtlink_registered_calls = calls + 1
+
+    @staticmethod
+    def _finish_registered_tool(event, status):
+        status = status.split("，可用：", 1)[0][:80]
+        event.set_extra("rtlink_registered_status", status)
+        logger.info("rt_link：%s", status)
+        # ToolExecutor sets this as the event result and signals the runner to
+        # finish. An empty chain avoids sending again in a sibling tool call.
+        return event.make_result().stop_event()
+
+    @filter.llm_tool(name=REGISTERED_QUERY_TOOL)
+    async def query_rtlink_registered(self, event: AstrMessageEvent, query_id: str = "", args: dict | None = None):
+        """在当前群发送已启用的 RTLink 公共谱面查询结果。结果由插件展示，调用后结束本轮工具查询。
+
+        Args:
+            query_id(string): 从当前工具说明的已启用目录选择一个查询 ID。
+            args(object): 白名单参数。配置可用 pattern（d/k/b 或 1/2/G）、gaps（四分拍数组）、bpm，或 song_name、start_measure、notes。近似难度用 song_name。可选 level、route、match_level、limit；ese: 谱面键需 build_id。
+        """
+        try:
+            self._consume_registered_call(event, "_rtlink_registered_allowed")
+            result = await self.query_executor.run({"id": query_id, "args": args}, group=True)
+            message = event.plain_result(render_group_result(result))
+        except QueryError as error:
+            return self._finish_registered_tool(event, str(error))
+        except Exception as error:
+            logger.warning("rt_link 登记查询失败：%s", type(error).__name__)
+            return self._finish_registered_tool(event, "登记查询执行失败。")
+
+        try:
+            await event.send(message)
+        except Exception as error:
+            logger.warning("rt_link 登记查询发送失败：%s", type(error).__name__)
+            return self._finish_registered_tool(event, "登记查询发送失败。")
+        return self._finish_registered_tool(event, f"查询结果已发送：{result['id']} v{result['version']}")
+
+    async def draft_rtlink_query(self, event: AstrMessageEvent, kind=None, actions=None, fixed=None):
+        if not self.query_drafts.provider:
+            return self._finish_registered_tool(event, "AI 查询扩展未开启。")
+        try:
+            self._consume_registered_call(event, "_rtlink_draft_allowed")
+            draft = await self.query_drafts.generate(event, kind, actions, fixed)
+        except QueryError as error:
+            return self._finish_registered_tool(event, str(error))
+        except Exception as error:
+            logger.warning("rt_link 草稿生成失败：%s", type(error).__name__)
+            return self._finish_registered_tool(event, "草稿生成失败。")
+        return self._finish_registered_tool(event, f"已保存待审核草稿：{draft['definition']['id']}")
+
     @filter.llm_tool(name="query_rtlink")
     async def query_rtlink(
         self,
@@ -692,7 +812,7 @@ class RTLinkPlugin(Star):
         target=bot 查询 AI 可可子自己的独立账号：用户说「你的成绩」「可可子的 Rating」时使用。
         比较双方时分别查询 caller 和 bot，绝不将发言者的成绩当作 AI 自己的成绩。
 
-        一次组合多项查询、多首歌曲或比较，通常一次取全，第二次仅补充或消歧。
+        一次组合多项查询、多首歌曲或比较，通常一次取全，第二次仅补充或消歧。登记的公共配置和近似难度查询使用 query_rtlink_registered。
 
         queries 中每项格式为 {"tool":"工具名","args":{参数}}，最多24项，省略 args 表示默认参数。
         玩家统计：get_player_overview/get_player_rating/get_player_profile/get_rhythm_weakness/get_genre_strength 无参数；
@@ -721,8 +841,17 @@ class RTLinkPlugin(Star):
             target(string): caller 当前发言者（默认），bot 可可子自己；不能传入其他用户 ID
         """
         try:
-            owner = query_owner(event, target)
             queries = query_gateway.validate_queries(queries)
+            # A misrouted chart request must never open an account snapshot or
+            # export an attachment. Legacy operation names keep their meaning.
+            chart_ids = (set(query_gateway.CONFIGURATION_ACTIONS)
+                         | getattr(event, "_rtlink_registered_ids", frozenset())
+                         | {REGISTERED_QUERY_TOOL, TOOL_NAME})
+            if any(isinstance(item, dict) and isinstance(item.get("tool"), str)
+                   and item["tool"] in chart_ids and item["tool"] not in query_gateway.OPERATIONS
+                   for item in queries):
+                return self._finish_registered_tool(event, "登记查询须使用群谱面查询工具。")
+            owner = query_owner(event, target)
             if not isinstance(export, bool):
                 raise ValueError("export 必须是布尔值。")  # noqa: TRY004 -- consistent validation response
         except ValueError as error:

@@ -10,6 +10,16 @@ import types
 import os
 
 
+class MessageEventResult:
+    def __init__(self):
+        self.chain = []
+        self.stopped = False
+
+    def stop_event(self):
+        self.stopped = True
+        return self
+
+
 class AstrMessageEvent:
     """模拟消息事件。"""
 
@@ -22,6 +32,7 @@ class AstrMessageEvent:
         self._nickname = nickname
         self._group_id = group_id
         self._self_id = self_id
+        self._extras = {}
 
     def get_sender_id(self) -> str:
         return self._sender_id
@@ -49,6 +60,15 @@ class AstrMessageEvent:
 
     def get_message_str(self) -> str:
         return self._message_str
+
+    def set_extra(self, key, value):
+        self._extras[key] = value
+
+    def get_extra(self, key, default=None):
+        return self._extras.get(key, default)
+
+    def make_result(self):
+        return MessageEventResult()
 
     def plain_result(self, text: str):
         return text
@@ -119,6 +139,9 @@ class _Filter:
             return fn
 
         return deco
+
+    def on_llm_request(self, **kwargs):
+        return lambda fn: fn
 
     def llm_tool(self, name: str | None = None):
         def deco(fn):

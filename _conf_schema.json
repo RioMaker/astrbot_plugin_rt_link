@@ -131,6 +131,24 @@
     "hint": "填写非负整数。0 表示停用 AI 查询，批量查询算 1 次，重复查询不计次。",
     "default": 2
   },
+  "registered_query_limit_per_message": {
+    "description": "群 AI 每条消息的登记查询次数",
+    "type": "int",
+    "default": 1,
+    "hint": "0–3；0 停用登记查询与草稿工具。一次组合查询算一次。"
+  },
+  "registered_query_drafts_enabled": {
+    "description": "允许群 AI 提议只读查询草稿",
+    "type": "bool",
+    "default": false,
+    "hint": "默认关闭。开启后还须选择独立模型配置，草稿由管理员审核启用。"
+  },
+  "registered_query_draft_provider": {
+    "description": "查询草稿专用聊天模型配置 ID",
+    "type": "string",
+    "default": "",
+    "hint": "填写 AstrBot 已有的聊天模型配置 ID，须与当前会话的聊天模型配置不同。"
+  },
   "storage_quota_mb": {
     "description": "每个数据源的本地存储配额（MiB），用于空间监管",
     "type": "int",

@@ -1,0 +1,41 @@
+:root {
+  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  color: #22293b; background: #f5f6fa;
+  --paper: #fff; --line: #dce0eb; --muted: #59637a; --accent: #583ac3; --tint: #efebfc; --error: #a62947;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color: #edf0fa; background: #161927;
+  --paper: #222638; --line: #424962; --muted: #bac2dc; --accent: #c3b3ff; --tint: #352b54; --error: #ff9ab3;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 920px; margin: auto; padding: 28px 24px; }
+h1 { margin: 0 0 8px; font-size: 28px; }
+h2 { margin: 0 0 10px; font-size: 19px; }
+h3 { font-size: 16px; margin: 0 0 6px; }
+p { margin: 0; line-height: 1.55; }
+.quiet { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+.panel { padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); margin-top: 16px; }
+form { display: grid; gap: 12px; }
+label { display: grid; min-width: 0; gap: 6px; font-size: 14px; font-weight: 600; }
+select, textarea, button { font: inherit; color: inherit; }
+select, textarea { padding: 8px 10px; width: 100%; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; }
+textarea, pre { font: 13px/1.5 ui-monospace, monospace; }
+textarea { resize: vertical; }
+button { justify-self: start; padding: 8px 12px; border: 1px solid var(--accent); border-radius: 8px; background: var(--tint); color: var(--accent); font-weight: 600; cursor: pointer; }
+button.secondary { background: var(--paper); border-color: var(--line); color: inherit; }
+button:disabled { opacity: .55; cursor: default; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+summary { cursor: pointer; color: var(--accent); }
+dl { margin: 8px 0 0; font-size: 13px; }
+dt { font-weight: 600; margin-top: 7px; }
+dd { margin: 2px 0 0; color: var(--muted); }
+ol, ul { padding-left: 22px; margin: 8px 0; }
+li { line-height: 1.6; overflow-wrap: anywhere; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 32rem; overflow: auto; background: var(--tint); padding: 10px; border-radius: 8px; }
+#notice { margin-top: 14px; padding: 10px 12px; color: var(--error); border-left: 3px solid currentColor; background: var(--paper); }
+#results article { border-top: 1px solid var(--line); margin: 14px 0; padding-top: 12px; }
+[hidden] { display: none !important; }
+@media (max-width: 740px) { main { padding: 20px 14px; } }
