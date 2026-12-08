@@ -24,6 +24,7 @@ else:
 
 RENDERERS = {"progress": render_progress_leaderboard}
 MAX_AVATAR_BYTES = 256 * 1024
+LEADERBOARD_ENABLED_DEFAULT = True
 
 
 @dataclass(frozen=True)
@@ -201,10 +202,23 @@ class LeaderboardPublisher:
         self.logger = logger
         self._stop = asyncio.Event()
         self._task = None
+        self._lock = asyncio.Lock()
+        self._closed = False
 
-    def start(self, config):
-        if self._task is not None or self._stop.is_set():
-            return
+    async def apply_config(self, config):
+        async with self._lock:
+            while not self._closed:
+                if config.get("leaderboard_enabled", LEADERBOARD_ENABLED_DEFAULT) is True:
+                    if self._task is None:
+                        self._stop.clear()
+                        self._start(config)
+                    return
+                if self._task is None:
+                    return
+                await self._stop_worker()
+                # Re-read the switch in case another save arrived while stopping.
+
+    def _start(self, config):
         schedules = {}
         for index, item in enumerate(config.get("leaderboard_schedules") or [], 1):
             if not isinstance(item, dict) or item.get("enabled") is not True:
@@ -219,9 +233,15 @@ class LeaderboardPublisher:
             )
 
     async def close(self):
+        self._closed = True
+        async with self._lock:
+            await self._stop_worker()
+
+    async def _stop_worker(self):
         self._stop.set()
         if self._task is not None:
             await self._task
+            self._task = None
 
     async def _run(self, schedules):
         now = datetime.now(BEIJING)

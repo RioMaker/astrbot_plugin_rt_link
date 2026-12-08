@@ -44,6 +44,7 @@ async function main() {
         auto_sync_time: "04:00",
         auto_sync_weekday: "周一",
         auto_sync_month_day: 1,
+        leaderboard_enabled: true,
       };
       window.audit = []; window.failNext = false;
       const clone = (data) => JSON.parse(JSON.stringify(data));
@@ -94,6 +95,7 @@ async function main() {
       function assertSettingsBody(data) {
         const keys = Object.keys(data).sort().join();
         if (keys === "ai_query_limit_per_message" && Number.isInteger(data.ai_query_limit_per_message)) return;
+        if (keys === "leaderboard_enabled" && typeof data.leaderboard_enabled === "boolean") return;
         if (keys === "auto_sync_enabled,auto_sync_frequency,auto_sync_month_day,auto_sync_time,auto_sync_weekday" &&
             typeof data.auto_sync_enabled === "boolean" && /^\d\d:\d\d$/.test(data.auto_sync_time) &&
             Number.isInteger(data.auto_sync_month_day) && data.auto_sync_weekday.startsWith("周")) return;
@@ -251,8 +253,22 @@ async function main() {
     await page.waitForFunction(() => !document.getElementById("refresh").disabled);
     assert.equal(await enabled.isChecked(), false);
     assert.equal(await monthDay.inputValue(), "31");
+    const leaderboard = page.getByRole("switch", { name: "启用定时榜单" });
+    const saveLeaderboard = page.getByRole("button", { name: "保存榜单设置" });
+    assert.equal(await leaderboard.isChecked(), true);
+    await leaderboard.uncheck();
+    await saveLeaderboard.click();
+    await page.getByText("已保存，已暂停所有定时榜单。", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "刷新配置", exact: true }).click();
+    await page.waitForFunction(() => !document.getElementById("refresh").disabled);
+    assert.equal(await leaderboard.isChecked(), false);
+    assert.equal(await limit.inputValue(), "0");
+    assert.equal(await monthDay.inputValue(), "31");
+    await leaderboard.check();
+    await saveLeaderboard.click();
+    await page.getByText("已保存，已启用定时榜单。", { exact: true }).waitFor();
     assert.deepEqual(errors, []);
-    console.log("PASS: account flows, query limit and auto-sync settings, mobile and dark theme.");
+    console.log("PASS: account flows, query limit, auto-sync and leaderboard settings, mobile and dark theme.");
     console.log(`Screenshots: ${output}`);
   } finally { await browser.close(); await new Promise((resolve) => server.close(resolve)); }
 }

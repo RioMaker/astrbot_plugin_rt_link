@@ -72,6 +72,17 @@
           <p id="sync-settings-notice" class="muted settings-status" role="status" hidden></p>
         </form>
       </section>
+      <section class="panel" aria-labelledby="leaderboard-settings-title">
+        <div class="section-title"><h2 id="leaderboard-settings-title">定时榜单</h2></div>
+        <form id="leaderboard-settings-form" class="sync-settings-form">
+          <label class="sync-toggle">
+            <input id="leaderboard-enabled" type="checkbox" role="switch" disabled aria-describedby="leaderboard-settings-help">启用定时榜单
+          </label>
+          <p id="leaderboard-settings-help" class="muted">关闭时暂停所有定时榜单。发送计划可在 AstrBot 插件配置中设置。</p>
+          <button id="save-leaderboard-settings" type="submit" disabled>保存榜单设置</button>
+          <p id="leaderboard-settings-notice" class="muted settings-status" role="status" hidden></p>
+        </form>
+      </section>
       <section class="panel" aria-labelledby="ai-settings-title">
         <div class="section-title"><h2 id="ai-settings-title">AI 查询设置</h2></div>
         <form id="settings-form" class="filters">

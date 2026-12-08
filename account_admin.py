@@ -10,11 +10,13 @@ from functools import wraps
 if __package__:
     from .account_identity import BOT_NAME, BOT_OWNER_ID, QQFriendNicknames
     from .auto_sync import AUTO_SYNC_DEFAULTS, WEEKDAYS, SyncSchedule
+    from .leaderboards import LEADERBOARD_ENABLED_DEFAULT
     from .service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
     from .source_service import SOURCE_NAMES
 else:
     from account_identity import BOT_NAME, BOT_OWNER_ID, QQFriendNicknames
     from auto_sync import AUTO_SYNC_DEFAULTS, WEEKDAYS, SyncSchedule
+    from leaderboards import LEADERBOARD_ENABLED_DEFAULT
     from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
     from source_service import SOURCE_NAMES
 
@@ -396,6 +398,9 @@ class AdminAPI:
         config = self.plugin.cfg
         return {
             "ai_query_limit_per_message": self.plugin.ai_query_limit_per_message,
+            "leaderboard_enabled": (
+                config.get("leaderboard_enabled", LEADERBOARD_ENABLED_DEFAULT) is True
+            ),
             **{
                 key: config.get(key, default)
                 for key, default in AUTO_SYNC_DEFAULTS.items()
@@ -406,6 +411,7 @@ class AdminAPI:
         data = await self._json_body()
         key = "ai_query_limit_per_message"
         update_schedule = data.keys() == AUTO_SYNC_DEFAULTS.keys()
+        update_leaderboard = data.keys() == {"leaderboard_enabled"}
         if update_schedule:
             if type(data["auto_sync_enabled"]) is not bool:
                 raise AdminError("自动同步开关须为布尔值。")
@@ -419,6 +425,9 @@ class AdminAPI:
             if type(day) is not int or not 1 <= day <= 31:
                 raise AdminError("每月自动同步日期须为 1 到 31 的整数。")
             data["auto_sync_time"] = schedule.at.strftime("%H:%M")
+        elif update_leaderboard:
+            if type(data["leaderboard_enabled"]) is not bool:
+                raise AdminError("定时榜单开关须为布尔值。")
         elif data.keys() == {key}:
             limit = data[key]
             if type(limit) is not int or limit < 0:
@@ -445,6 +454,9 @@ class AdminAPI:
         if update_schedule:
             # Apply a saved change even if the browser leaves while a sync drains.
             await asyncio.shield(self.plugin.apply_auto_sync_config())
+        elif update_leaderboard:
+            await asyncio.shield(self.plugin.leaderboards.apply_config(config))
+        if update_schedule or update_leaderboard:
             return {field: config[field] for field in data}
         return data
 

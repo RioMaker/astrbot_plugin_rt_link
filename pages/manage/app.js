@@ -21,6 +21,8 @@ const syncTime = $("auto-sync-time");
 const syncWeekday = $("auto-sync-weekday");
 const syncMonthDay = $("auto-sync-month-day");
 const saveSyncSettings = $("save-sync-settings");
+const leaderboardEnabled = $("leaderboard-enabled");
+const saveLeaderboardSettings = $("save-leaderboard-settings");
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 function date(value) { const d = new Date(value); return value && !Number.isNaN(d.getTime()) ? dateFormat.format(d) : "尚未同步"; }
 function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
@@ -242,7 +244,7 @@ function updateSettingsControls() {
   $("sync-month-day-field").hidden = !monthly;
   syncWeekday.disabled = disabled || !weekly;
   syncMonthDay.disabled = disabled || !monthly;
-  for (const field of [settingsLimit, saveSettings, syncEnabled, syncFrequency, syncTime, saveSyncSettings]) {
+  for (const field of [settingsLimit, saveSettings, syncEnabled, syncFrequency, syncTime, saveSyncSettings, leaderboardEnabled, saveLeaderboardSettings]) {
     field.disabled = disabled;
   }
 }
@@ -254,16 +256,27 @@ async function syncSettings(section) {
     notice("请输入非负整数。", true, "settings-notice");
     return;
   }
-  const id = section === "ai" ? "settings-notice" : "sync-settings-notice";
-  if (!section) notice("", false, "settings-notice");
+  const notices = {
+    ai: "settings-notice",
+    sync: "sync-settings-notice",
+    leaderboard: "leaderboard-settings-notice",
+  };
+  const id = notices[section] || notices.sync;
+  if (!section) {
+    for (const status of Object.values(notices)) notice("", false, status);
+  }
   const monthDay = syncMonthDay.valueAsNumber;
-  const data = section === "sync" ? {
-    auto_sync_enabled: syncEnabled.checked,
-    auto_sync_frequency: syncFrequency.value,
-    auto_sync_time: syncTime.value,
-    auto_sync_weekday: syncWeekday.value || "周一",
-    auto_sync_month_day: Number.isInteger(monthDay) && monthDay >= 1 && monthDay <= 31 ? monthDay : 1,
-  } : { ai_query_limit_per_message: limit };
+  const data = {
+    ai: { ai_query_limit_per_message: limit },
+    sync: {
+      auto_sync_enabled: syncEnabled.checked,
+      auto_sync_frequency: syncFrequency.value,
+      auto_sync_time: syncTime.value,
+      auto_sync_weekday: syncWeekday.value || "周一",
+      auto_sync_month_day: Number.isInteger(monthDay) && monthDay >= 1 && monthDay <= 31 ? monthDay : 1,
+    },
+    leaderboard: { leaderboard_enabled: leaderboardEnabled.checked },
+  }[section];
   state.settingsBusy = true;
   updateSettingsControls();
   notice(section ? "正在保存配置…" : "正在读取配置…", false, id);
@@ -271,18 +284,24 @@ async function syncSettings(section) {
     const result = section
       ? await bridge.apiPost("admin/settings/save", data)
       : await api("settings");
-    if (section !== "sync") settingsLimit.value = result.ai_query_limit_per_message;
-    if (section !== "ai") {
+    if (!section || section === "ai") settingsLimit.value = result.ai_query_limit_per_message;
+    if (!section || section === "sync") {
       syncEnabled.checked = result.auto_sync_enabled === true;
       syncFrequency.value = result.auto_sync_frequency;
       syncTime.value = result.auto_sync_time;
       syncWeekday.value = result.auto_sync_weekday;
       syncMonthDay.value = result.auto_sync_month_day;
     }
+    if (!section || section === "leaderboard") {
+      leaderboardEnabled.checked = result.leaderboard_enabled === true;
+    }
     state.settingsReady = true;
     const message = {
       ai: "已保存，新查询将使用这个上限。",
       sync: syncEnabled.checked ? "已保存，自动同步计划已更新。" : "已保存，自动同步已关闭。",
+      leaderboard: leaderboardEnabled.checked
+        ? "已保存，已启用定时榜单。"
+        : "已保存，已暂停所有定时榜单。",
     }[section];
     notice(message || "", false, id);
   } catch (error) {
@@ -319,6 +338,10 @@ syncFrequency.onchange = updateSettingsControls;
 $("sync-settings-form").onsubmit = (event) => {
   event.preventDefault();
   void syncSettings("sync");
+};
+$("leaderboard-settings-form").onsubmit = (event) => {
+  event.preventDefault();
+  void syncSettings("leaderboard");
 };
 $("filters").onsubmit = (event) => {
   event.preventDefault();

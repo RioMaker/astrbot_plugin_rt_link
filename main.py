@@ -247,7 +247,7 @@ class RTLinkPlugin(Star):
         self._terminating = False
 
     async def initialize(self):
-        self.leaderboards.start(self.cfg)
+        await self.leaderboards.apply_config(self.cfg)
         await self.apply_auto_sync_config()
 
     async def apply_auto_sync_config(self):
@@ -280,9 +280,9 @@ class RTLinkPlugin(Star):
 
     async def terminate(self):
         self._terminating = True
-        await self.leaderboards.close()
         if getattr(self, "admin_api", None):
             self.admin_api.close()
+        await self.leaderboards.close()
         async with self._auto_sync_lock:
             if self.auto_sync is not None:
                 await self.auto_sync.close()

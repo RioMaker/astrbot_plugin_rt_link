@@ -55,6 +55,12 @@
     "hint": "仅在频率为「每月」时使用。填写 1–31，当月天数不足时在月末同步。",
     "default": 1
   },
+  "leaderboard_enabled": {
+    "description": "启用定时榜单",
+    "type": "bool",
+    "hint": "总开关关闭时暂停所有榜单计划。开启后执行已启用的计划。",
+    "default": true
+  },
   "leaderboard_schedules": {
     "description": "定时发送榜单",
     "type": "template_list",

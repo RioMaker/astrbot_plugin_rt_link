@@ -21,6 +21,7 @@ import main
 from account_admin import AccountAdmin, AdminAPI, AdminError
 from account_identity import BOT_OWNER_ID, BindingChat, QQFriendNicknames
 from api_client import KinokoAPIError
+from leaderboards import LeaderboardPublisher
 from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA, MemoryBindingsStore
 from source_service import MultiSourceService
 from storage import load_charts
@@ -587,7 +588,7 @@ def test_dashboard_query_limit_reads_saves_and_applies_current_config(system):
         api, web, routes = make_web_api(router, config)
         read, save = routes[3][1], routes[4][1]
         assert await read() == (
-            {key: 2, **AUTO_SYNC_DEFAULTS},
+            {key: 2, "leaderboard_enabled": True, **AUTO_SYNC_DEFAULTS},
             200,
             {"Cache-Control": "no-store"},
         )
@@ -673,10 +674,66 @@ def test_dashboard_auto_sync_saves_and_replaces_running_schedule(system):
             disabled = monthly | {"auto_sync_enabled": False}
             assert (await post(disabled))[:2] == (disabled, 200)
             assert second._task.done() and star.auto_sync is None
-            assert (await read())[0] == {"ai_query_limit_per_message": 4, **disabled}
+            assert (await read())[0] == {
+                "ai_query_limit_per_message": 4,
+                "leaderboard_enabled": True,
+                **disabled,
+            }
         finally:
             if star.auto_sync is not None:
                 await star.auto_sync.close()
+
+    asyncio.run(run())
+
+
+def test_dashboard_leaderboard_switch_pauses_and_resumes_saved_plans(system, tmp_path):
+    async def run():
+        router, _, _, _ = system
+        plan = {
+            "__template_key": "progress",
+            "enabled": True,
+            "target": "qq:GroupMessage:123456789",
+        }
+        config = DashboardConfig(leaderboard_schedules=[plan])
+        api, web, routes = make_web_api(router, config)
+        read, save = routes[3][1], routes[4][1]
+        publisher = LeaderboardPublisher(
+            api.plugin.context, router.services["kinoko"], tmp_path, mock.logger
+        )
+        api.plugin.leaderboards = publisher
+        key = "leaderboard_enabled"
+
+        async def post(value):
+            web.request.raw = json.dumps({key: value}).encode()
+            return await save()
+
+        try:
+            await publisher.apply_config(config)
+            original = publisher._task
+            assert original is not None and (await read())[0][key] is True
+            assert (await post(0))[1] == 400
+
+            config.fail = True
+            assert (await post(False))[1] == 500
+            assert publisher._task is original and key not in config
+            config.fail = False
+
+            assert (await post(False))[:2] == ({key: False}, 200)
+            assert original.done() and publisher._task is None
+            assert config.saved == {"leaderboard_schedules": [plan], key: False}
+            assert (await read())[0][key] is False
+            await publisher.apply_config(config)
+            assert publisher._task is None
+
+            assert (await post(True))[:2] == ({key: True}, 200)
+            resumed = publisher._task
+            assert resumed is not None and resumed is not original
+            assert (await post(True))[1] == 200 and publisher._task is resumed
+            assert config.saved == {"leaderboard_schedules": [plan], key: True}
+        finally:
+            await publisher.close()
+        await publisher.apply_config(config)
+        assert publisher._task is None
 
     asyncio.run(run())
 
