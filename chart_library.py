@@ -17,8 +17,10 @@ from collections import OrderedDict
 from pathlib import Path
 
 if __package__:
+    from .configuration_index import INDEX_VERSION
     from .song_alias import normalize
 else:
+    from configuration_index import INDEX_VERSION
     from song_alias import normalize
 
 
@@ -91,7 +93,7 @@ class ChartLibrary:
             "variant": row[5],
         }
 
-    def _resolve(self, db, song, level):
+    def _resolve(self, db, song, level, *, strict_name=False):
         fields = "c.key,c.title,c.title_ja,c.level,c.song_ids,c.relative_path"
         if song.startswith("ese:"):
             if not re.fullmatch(r"ese:[0-9a-f]{24}", song):
@@ -119,7 +121,7 @@ class ChartLibrary:
                     difficulty: max(r[-1] for r in rows if r[3] == difficulty)
                     for difficulty in {r[3] for r in rows}
                 }
-                rows = [r[:-1] for r in rows if r[-1] == priorities[r[3]]]
+                rows = [r[:-1] for r in rows if strict_name or r[-1] == priorities[r[3]]]
             else:
                 # Names contain only normalized letters/numbers; LIKE wildcard
                 # input cannot expand beyond literal substring matching.
@@ -301,6 +303,9 @@ class ChartLibrary:
                     "available": True,
                     "buildId": self._build_id,
                     "analyses": self._manifest["analyses"],
+                    **({"configurationIndexVersion": INDEX_VERSION,
+                        "configurationSourceBuildId": self._manifest.get("configurationSourceBuildId")}
+                       if self._manifest.get("configurationIndexVersion") == INDEX_VERSION else {}),
                     "tjaFiles": self._manifest["tjaFiles"],
                     "bytes": sum(v["bytes"] for v in self._manifest["files"].values()),
                 }

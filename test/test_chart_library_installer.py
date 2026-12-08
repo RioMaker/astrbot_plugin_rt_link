@@ -355,3 +355,35 @@ def test_plugin_startup_and_terminate_use_installer(tmp_path, release, monkeypat
             assert plugin.chart_installer._closed
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("same_release", [True, False])
+def test_bundled_upgrade_only_retains_index_from_current_release(
+    tmp_path, release, same_release
+):
+    installed = tmp_path / "installed"
+    shutil.copytree(release[0], installed)
+    release_id = release[3]["buildId"]
+    directory = installed / "versions" / release_id
+    local_id = "local-index"
+    directory = directory.rename(directory.with_name(local_id))
+    manifest = json.loads((directory / "manifest.json").read_bytes())
+    manifest.update(
+        buildId=local_id,
+        configurationSourceBuildId=release_id if same_release else "old-release",
+    )
+    (directory / "manifest.json").write_text(json.dumps(manifest))
+    (installed / "current.json").write_text(json.dumps({"buildId": local_id}))
+    release[2].write_text(
+        json.dumps(dict(release[3], url="", archiveFile=release[1].name))
+    )
+
+    async def run():
+        installer = make_installer(tmp_path, release, url="")
+        assert await installer.ensure()
+        assert installer.library.status()["buildId"] == (
+            local_id if same_release else release_id
+        )
+        await installer.close()
+
+    asyncio.run(run())

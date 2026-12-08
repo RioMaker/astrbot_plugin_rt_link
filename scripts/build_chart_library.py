@@ -23,6 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from configuration_index import INDEX_VERSION, create_tables, index_routes
 from song_alias import load_aliases, normalize
 from scripts.song_identity import exact_candidates
 from storage import load_charts
@@ -179,7 +180,7 @@ def build(ese_root, index_path, mapping_path, output, quota_mib=512):
     engine_hash = sha(
         b"".join(
             (Path(__file__).parent / p).read_bytes()
-            for p in ("build_chart_library.py", "chart_metrics.py", "tja_timeline.py")
+            for p in ("build_chart_library.py", "chart_metrics.py", "tja_timeline.py", "../configuration_index.py")
         )
     )
     db = sqlite3.connect(staging / "analysis.sqlite3")
@@ -190,6 +191,7 @@ def build(ese_root, index_path, mapping_path, output, quota_mib=512):
         CREATE INDEX names_lookup ON names(name);
         CREATE TABLE bindings (song_id INTEGER, level INTEGER, key TEXT, PRIMARY KEY(song_id,level));
     """)
+    create_tables(db)
     file_hashes, timelines, reused, built = {}, {}, 0, 0
     try:
         files = sorted(ese_root.rglob("*.tja"))
@@ -219,7 +221,18 @@ def build(ese_root, index_path, mapping_path, output, quota_mib=512):
                 if old
                 else None
             )
-            if previous:
+            previous_index = (
+                old.execute(
+                    "SELECT route,colors,notes,profile,warnings,duplicate_of "
+                    "FROM configuration_routes WHERE chart_key=?", (key,)
+                ).fetchall()
+                if previous else []
+            )
+            if previous_index:
+                db.executemany(
+                    "INSERT INTO configuration_routes VALUES (?,?,?,?,?,?,?)",
+                    [(key, *indexed) for indexed in previous_index],
+                )
                 blob = previous[0]
                 # Detect corruption before reusing and publishing an old blob.
                 payload = json.loads(gzip.decompress(blob))
@@ -243,6 +256,7 @@ def build(ese_root, index_path, mapping_path, output, quota_mib=512):
                     != row["totalNotes"]
                 ):
                     raise ValueError(f"note count mismatch: {relative} {course}")
+                index_routes(db, key, timeline["routes"])
                 payload = {
                     "schemaVersion": 1,
                     "algorithm": ALGORITHM,
@@ -342,6 +356,7 @@ def build(ese_root, index_path, mapping_path, output, quota_mib=512):
         "schemaVersion": 1,
         "buildId": build_id,
         "algorithm": ALGORITHM,
+        "configurationIndexVersion": INDEX_VERSION,
         "eseRevision": revision,
         "engineSha256": engine_hash,
         "indexSha256": sha(index_bytes),

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RTLink 查询调试</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main>
+    <h1>查询调试</h1>
+    <p class="quiet">使用本地谱面库试跑已启用、停用或草稿定义。此页无需同步成绩，也不调用模型或发送群消息。</p>
+    <p id="notice" role="status" hidden></p>
+    <section class="panel">
+      <form id="run">
+        <label>查询定义 <select id="definition" disabled></select></label>
+        <div class="actions"><button id="use-example" type="button" class="secondary" disabled>载入示例参数</button><button id="try-draft" type="button" class="secondary" disabled>试跑未保存定义</button></div>
+        <label id="draft-label" hidden>未保存的定义（JSON） <textarea id="draft" rows="9" spellcheck="false" maxlength="6000"></textarea></label>
+        <label>查询参数（JSON） <textarea id="args" rows="5" spellcheck="false" maxlength="2000" required></textarea></label>
+        <details><summary>当前定义可用参数</summary><dl id="parameters"></dl></details>
+        <button id="submit" type="submit" disabled>运行查询</button>
+      </form>
+    </section>
+    <section id="output" class="panel" aria-labelledby="output-title" hidden>
+      <h2 id="output-title">实际返回</h2>
+      <p id="meta" class="quiet"></p>
+      <div id="results"></div>
+      <details><summary>完整 JSON</summary><pre id="json"></pre></details>
+    </section>
+  </main>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

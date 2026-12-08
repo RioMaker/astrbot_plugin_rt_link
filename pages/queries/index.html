@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RTLink 查询管理</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main>
+    <header><div><h1>查询管理</h1><p>管理群 AI 可调用的 RTLink 谱面查询。</p></div><button id="new" type="button" disabled>新建查询</button></header>
+    <p id="notice" role="status" hidden></p>
+    <div class="layout">
+      <section class="panel">
+        <h2>登记查询</h2>
+        <p id="draft-status" class="muted"></p>
+        <div id="items" class="items">正在读取…</div>
+      </section>
+      <section class="panel" id="edit" hidden>
+        <h2 id="edit-title">查询定义</h2>
+        <form id="form">
+          <label>查询 ID <input id="query-id" required pattern="[a-z][a-z0-9_]{2,39}" maxlength="40" autocomplete="off"></label>
+          <label>名称 <input id="name" required maxlength="32" autocomplete="off"></label>
+          <label>说明 <input id="description" required maxlength="160" autocomplete="off"></label>
+          <div class="controls"><label>白名单动作 <select id="template"></select></label><button id="insert" type="button" class="secondary">添加动作</button></div>
+          <label>动作步骤（JSON） <textarea id="steps" required rows="8" spellcheck="false" maxlength="5000"></textarea></label>
+          <label>调试示例参数（JSON） <textarea id="example" required rows="4" spellcheck="false" maxlength="1500"></textarea></label>
+          <details><summary>参数说明</summary><dl id="parameters"></dl></details>
+          <div class="controls"><button id="save" type="submit">保存草稿</button><button id="cancel" type="button" class="secondary">关闭编辑</button></div>
+        </form>
+      </section>
+      <section class="panel" id="history-panel" hidden>
+        <div class="controls"><h2>版本记录</h2><button id="close-history" type="button" class="secondary">关闭</button></div>
+        <div id="history"></div>
+      </section>
+    </div>
+  </main>
+  <dialog id="delete-dialog" aria-labelledby="delete-title">
+    <form method="dialog">
+      <h2 id="delete-title">删除查询</h2>
+      <p id="delete-message"></p>
+      <div class="controls">
+        <button value="cancel" class="secondary" autofocus>取消</button>
+        <button value="delete" class="danger">删除查询</button>
+      </div>
+    </form>
+  </dialog>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

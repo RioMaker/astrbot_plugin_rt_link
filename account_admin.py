@@ -11,12 +11,14 @@ if __package__:
     from .account_identity import BOT_NAME, BOT_OWNER_ID, QQFriendNicknames
     from .auto_sync import AUTO_SYNC_DEFAULTS, WEEKDAYS, SyncSchedule
     from .leaderboards import LEADERBOARD_ENABLED_DEFAULT
+    from .registered_queries import ACTIONS, EXAMPLES, PARAMETERS, QueryError
     from .service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
     from .source_service import SOURCE_NAMES
 else:
     from account_identity import BOT_NAME, BOT_OWNER_ID, QQFriendNicknames
     from auto_sync import AUTO_SYNC_DEFAULTS, WEEKDAYS, SyncSchedule
     from leaderboards import LEADERBOARD_ENABLED_DEFAULT
+    from registered_queries import ACTIONS, EXAMPLES, PARAMETERS, QueryError
     from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
     from source_service import SOURCE_NAMES
 
@@ -336,11 +338,18 @@ class AdminAPI:
             ("action", self.action, "POST"),
             ("settings", self.settings, "GET"),
             ("settings/save", self.save_settings, "POST"),
+            ("queries", self.queries, "GET"),
+            ("queries/history", self.query_history, "GET"),
+            ("queries/change", self.change_query, "POST"),
+            ("queries/run", self.run_query, "POST"),
         ):
-            wrapped = self.guard(handler)
-            # Metadata/register name is rt_link, not the repository directory name.
+            query_page = endpoint.startswith("queries")
+            wrapped = self.guard(handler, administrator=query_page,
+                                 query_keys={"id"} if endpoint == "queries/history" else set())
+            # Registered plugin name used by the Dashboard bridge.
+            title = "RTLink 查询管理" if query_page else "RTLink 账号管理"
             self.plugin.context.register_web_api(
-                f"/rt_link/admin/{endpoint}", wrapped, [method], "RTLink 账号管理"
+                f"/rt_link/admin/{endpoint}", wrapped, [method], title
             )
             self.handlers.append(wrapped)
 
@@ -350,7 +359,7 @@ class AdminAPI:
         if isinstance(routes, list):
             routes[:] = [route for route in routes if route[1] not in self.handlers]
 
-    def guard(self, handler):
+    def guard(self, handler, *, administrator=False, query_keys=()):
         @wraps(handler)
         async def guarded():
             if self.closed:
@@ -367,11 +376,22 @@ class AdminAPI:
                     "请通过 AstrBot 管理面板访问。", status_code=403
                 )
             try:
+                if administrator:
+                    # The host also accepts scoped API keys and issues synthetic
+                    # usernames for them. Only the configured Dashboard login
+                    # has access to query definitions and the debugger.
+                    dashboard = self.plugin.context.get_config().get("dashboard") or {}
+                    actual = request.username
+                    if (not isinstance(actual, str) or actual.startswith("api_key:")
+                            or not actual.strip() or actual != dashboard.get("username")):
+                        raise AdminError("此页面仅限 AstrBot 管理员。", 403)
+                    if set(request.query.keys()) - set(query_keys):
+                        raise AdminError("查询包含未授权的范围或参数。", 400)
                 data = await handler()
                 return self.web.json_response(
                     data, headers={"Cache-Control": "no-store"}
                 )
-            except AdminError as error:
+            except (AdminError, QueryError) as error:
                 return self.web.error_response(str(error), status_code=error.status)
             except Exception:  # noqa: BLE001 -- HTTP boundary must not echo credentials
                 from astrbot.api import logger
@@ -460,16 +480,41 @@ class AdminAPI:
             return {field: config[field] for field in data}
         return data
 
-    async def _json_body(self):
+    async def queries(self):
+        items = await asyncio.to_thread(self.plugin.query_registry.list)
+        return {
+            "items": items,
+            "actions": {
+                key: {"label": label, "inputs": inputs, "example": EXAMPLES[key]}
+                for key, (label, inputs) in ACTIONS.items()
+            },
+            "parameters": PARAMETERS,
+            "drafts_enabled": self.plugin.cfg.get("registered_query_drafts_enabled") is True,
+            "draft_provider_configured": bool(self.plugin.query_drafts.provider),
+        }
+
+    async def query_history(self):
+        return {"items": await asyncio.to_thread(
+            self.plugin.query_registry.history, self.web.request.query.get("id")
+        )}
+
+    async def change_query(self):
+        data = await self._json_body(max_size=8192)
+        return await asyncio.to_thread(self.plugin.query_registry.change, data, self.web.request.username)
+
+    async def run_query(self):
+        return await self.plugin.query_executor.run(await self._json_body(max_size=8192))
+
+    async def _json_body(self, *, max_size=4096):
         request = self.web.request
         if (request.content_type or "").split(";", 1)[0].strip() != "application/json":
             raise AdminError("请使用 JSON 请求。", 415)
         raw = await request.body()
-        if len(raw) > 4096:
+        if len(raw) > max_size:
             raise AdminError("请求内容过大。", 413)
         try:
             data = json.loads(raw)
-        except (ValueError, UnicodeDecodeError) as error:
+        except (ValueError, UnicodeDecodeError, RecursionError) as error:
             raise AdminError("请求须为有效 JSON。") from error
         if not isinstance(data, dict):
             raise AdminError("请求须为 JSON 对象。")
