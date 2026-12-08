@@ -36,6 +36,9 @@ def test_shortcut_and_rtlink_show_the_same_private_collection(monkeypatch, tmp_p
             group.chain_result = private.chain_result = lambda chain: chain[0]
             (png,) = [reply async for reply in plugin.medals_cmd(group)]
             assert [reply async for reply in plugin.rtlink(private)] == [png]
+            (detail,) = [r async for r in plugin.medals_cmd(group, "初次连结")]
+            assert "初次连结  No.001" in detail
+            assert "首次成功绑定" in detail
             with Image.open(BytesIO(png)) as canvas:
                 assert canvas.size == (960, 386)
                 canvas.verify()
@@ -75,7 +78,7 @@ def test_medal_text_fallback_and_paging(tmp_path, monkeypatch):
                 result = await router.medals.manage(
                     {
                         "action": "create",
-                        "name": f"活动{i}",
+                        "name": "活动 纪念" if i == 2 else f"活动{i}",
                         "description": "",
                         "kind": "event",
                         "icon": "event",
@@ -86,8 +89,18 @@ def test_medal_text_fallback_and_paging(tmp_path, monkeypatch):
                 await router.medals.manage({"action": "grant", "id": result["id"]})
             event = mock.AstrMessageEvent("qq", False, False, "/rtlink 勋章 2")
             (reply,) = [r async for r in plugin.rtlink(event)]
-            assert "第 2 页" in reply and "活动7" in reply
-            assert "初次连结" not in reply and "private" not in reply
+            assert "第 2 页" in reply and "初次连结" in reply and "No.001" in reply
+            assert "活动" not in reply and "private" not in reply
+            shortcut = mock.AstrMessageEvent("qq", False, False, "/勋章")
+            (first,) = [r async for r in plugin.medals_cmd(shortcut)]
+            assert first.index("活动15") < first.index("活动0")
+            assert "初次连结" not in first and first.count("No.001") == 16
+            event = mock.AstrMessageEvent("qq", False, False, "/rtlink 勋章 活动1")
+            (detail,) = [r async for r in plugin.rtlink(event)]
+            assert "活动1  No.001" in detail and "活动10" not in detail
+            shortcut = mock.AstrMessageEvent("qq", False, False, "/勋章 活动 纪念")
+            (reply,) = [r async for r in plugin.medals_cmd(shortcut, "活动")]
+            assert "活动 纪念  No.001" in reply
             assert new.calls == old.calls == 0
         finally:
             for service in router.services.values():
@@ -124,6 +137,7 @@ def test_offline_art_and_beijing_date():
             "kind": key,
             "icon": key,
             "name": "测试",
+            "serial": 1000,
             "description": "样例",
             "threshold": 1,
             "awarded_at": "2026-12-07T16:00:00+00:00",
@@ -131,4 +145,25 @@ def test_offline_art_and_beijing_date():
         for key in medal_art.ART
     ]
     assert "2026.12.08" in medal_art.medal_text(items)
+    assert "No.1000" in medal_art.medal_text(items)
     assert medal_art.medal_page(items).startswith(b"\x89PNG")
+
+
+def test_many_medals_render_one_bounded_page_at_a_time():
+    awards = [
+        {
+            "name": "超长活动名" * 6,
+            "icon": "event",
+            "kind": "event",
+            "threshold": 0,
+            "description": "",
+            "serial": n,
+            "awarded_at": "2026-12-08T00:00:00+00:00",
+        }
+        for n in range(1, 102)
+    ]
+    for page, rows in [(1, 4), (7, 2)]:
+        with Image.open(BytesIO(medal_art.medal_page(awards, page))) as wall:
+            assert wall.size == (1120, 254 + 324 * rows)
+    assert "No.101" in medal_art.medal_text(awards)
+    assert "No.001" in medal_art.medal_text(awards, 7)

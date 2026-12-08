@@ -26,7 +26,8 @@ ART = {
     "sync": ("勤练", "勤"),
     "event": ("祭典", "祭"),
 }
-PAGE_SIZE = 8
+COLUMNS = 4
+PAGE_SIZE = COLUMNS * 4
 
 
 @lru_cache(maxsize=len(ART))
@@ -93,39 +94,124 @@ def _caption(medal):
     }[medal["kind"]]
 
 
+def _page_entries(items, page):
+    """持有记录由早到晚排列，只反向读取当前页。"""
+    end = len(items) - (page - 1) * PAGE_SIZE
+    return items[max(0, end - PAGE_SIZE) : end][::-1]
+
+
+def serial_label(item):
+    return f"No.{item['serial']:03d}"
+
+
+def medal_detail(item):
+    lines = [
+        f"{item['name']}  {serial_label(item)}",
+        f"{_date(item)} 获得 · {_caption(item)}",
+    ]
+    if item["description"]:
+        lines.append(item["description"])
+    return "\n".join(lines)
+
+
+def _hint(page, pages):
+    parts = ["查看详情  /勋章 名称"]
+    if page > 1:
+        parts.append(f"上一页  /勋章 {page - 1}")
+    if page < pages:
+        parts.append(f"下一页  /勋章 {page + 1}")
+    return "      ".join(parts)
+
+
 def medal_text(items, page=1):
-    start = (page - 1) * PAGE_SIZE
+    entries = _page_entries(items, page)
+    if len(items) == 1:
+        return medal_detail(items[0])
+    pages = (len(items) + PAGE_SIZE - 1) // PAGE_SIZE
     return "\n".join(
-        [f"我的勋章 · 共 {len(items)} 枚 · 第 {page} 页"]
-        + [
-            f"「{m['name']}」 {_date(m)} · {_caption(m)}"
-            for m in items[start : start + PAGE_SIZE]
-        ]
+        [f"我的勋章 · 共 {len(items)} 枚 · 第 {page} 页 / 共 {pages} 页"]
+        + [f"「{m['name']}」 {serial_label(m)} · {_date(m)}" for m in entries]
+        + [_hint(page, pages)]
     )
+
+
+def _wall_header(draw, total, page, pages):
+    draw.rectangle((0, 0, 1120, 152), fill="#193438")
+    # 青海波与勋章底纹呼应。
+    for row in range(3):
+        for x in range(445 - row % 2 * 52, 930, 104):
+            y = 106 + row * 30
+            draw.pieslice((x - 52, y - 52, x + 52, y + 52), 180, 360, fill="#193438")
+            for r in range(12, 53, 10):
+                draw.arc(
+                    (x - r, y - r, x + r, y + r), 180, 360, fill="#325153", width=2
+                )
+    draw.rectangle((0, 152, 1120, 170), fill="#f5f1e7")
+    draw.rectangle((0, 149, 1120, 153), fill="#d8ac59")
+    txt(draw, "RTLINK    /    COLLECTION", 41, 28, 18, "#edc879")
+    txt(draw, "我的勋章墙", 38, 68, 46, "#fffaf1", True)
+    txt(draw, f"共 {total} 枚", 1080, 33, 34, "#ffda8b", True, "right")
+    txt(draw, f"第 {page} / {pages} 页", 1080, 92, 24, "#ebf1ed", align="right")
+
+
+def _wall_tile(canvas, draw, x, y, width, medal):
+    mid = x + width // 2
+    box(draw, x, y, width, 308, outline="#e6ddc9", r=20)
+    name = medal["name"]
+    size = 29 if _font(29).getlength(name) <= width - 22 else 24
+    txt(
+        draw,
+        ellipsize(name, width - 22, size),
+        mid,
+        y + 17,
+        size,
+        bold=True,
+        align="center",
+    )
+    txt(draw, serial_label(medal), mid, y + 56, 23, "#895813", align="center")
+    icon = _icon(medal["icon"])
+    canvas.paste(icon, (mid - 100, y + 74), icon)
+    txt(draw, _date(medal), mid, y + 274, 20, "#63706e", align="center")
 
 
 def medal_page(items, page=1):
     """每次只绘制一页，图片不落盘、不展示账号标识。"""
-    start = (page - 1) * PAGE_SIZE
-    rows = items[start : start + PAGE_SIZE]
-    canvas = Image.new("RGB", (960, 156 + 230 * len(rows)), "#f5f1e7")
+    entries = _page_entries(items, page)
+    if len(items) == 1:
+        return _single_medal(items[0])
+    count = len(entries)
+    rows = (count + COLUMNS - 1) // COLUMNS
+    columns = min(COLUMNS, (count + rows - 1) // rows)
+    pages = (len(items) + PAGE_SIZE - 1) // PAGE_SIZE
+    canvas = Image.new("RGB", (1120, 254 + 324 * rows), "#f5f1e7")
+    draw = ImageDraw.Draw(canvas)
+    _wall_header(draw, len(items), page, pages)
+    stride = 1072 // max(3, columns)
+    for i, medal in enumerate(entries):
+        row, col = divmod(i, columns)
+        in_row = min(columns, count - row * columns)
+        x = (1120 - in_row * stride) // 2 + col * stride + 8
+        _wall_tile(canvas, draw, x, 182 + row * 324, stride - 16, medal)
+    txt(
+        draw, _hint(page, pages), 560, canvas.height - 55, 24, "#385553", align="center"
+    )
+    return _png(canvas)
+
+
+def _single_medal(medal):
+    """首枚勋章保留大图和说明。"""
+    canvas = Image.new("RGB", (960, 386), "#f5f1e7")
     draw = ImageDraw.Draw(canvas)
     txt(draw, "RTLINK   /   COLLECTION", 46, 30, 19, "#866121")
     txt(draw, "我的勋章", 44, 66, 42, bold=True)
-    pages = (len(items) + PAGE_SIZE - 1) // PAGE_SIZE
-    count = f"共 {len(items)} 枚"
-    if pages > 1:
-        count += f"     {page} / {pages}"
-    txt(draw, count, 914, 78, 25, "#866121", align="right")
-    for i, medal in enumerate(rows):
-        y = 136 + 230 * i
-        box(draw, 30, y, 900, 214, outline="#e0d7c5", r=24)
-        icon = _icon(medal["icon"])
-        canvas.paste(icon, (46, y + 7), icon)
-        txt(draw, _caption(medal), 276, y + 35, 23, "#926015")
-        txt(draw, _date(medal) + " 获得", 894, y + 35, 22, "#697471", align="right")
-        txt(draw, ellipsize(medal["name"], 615, 38), 275, y + 81, 38, bold=True)
-        note = " ".join(medal["description"].split())
-        if note:
-            txt(draw, ellipsize(note, 615, 25), 276, y + 147, 25, "#586568")
+    txt(draw, serial_label(medal), 914, 74, 32, "#866121", True, "right")
+    box(draw, 30, 136, 900, 214, outline="#e0d7c5", r=24)
+    icon = _icon(medal["icon"])
+    canvas.paste(icon, (46, 131), icon)
+    txt(draw, _date(medal), 146, 321, 19, "#63706e", align="center")
+    txt(draw, _caption(medal), 276, 171, 23, "#926015")
+    txt(draw, ellipsize(medal["name"], 615, 38), 275, 217, 38, bold=True)
+    note = " ".join(medal["description"].split())
+    if note:
+        txt(draw, ellipsize(note, 615, 25), 276, 283, 25, "#586568")
     return _png(canvas)

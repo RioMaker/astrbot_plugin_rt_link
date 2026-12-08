@@ -121,6 +121,7 @@ def test_medal_management_and_profile_share_the_same_awards(dashboard):
         assert key not in await profile()
         assert (await post("grant", id=key))["affected"] == 1
         award = (await profile())[key]
+        assert award["serial"] == 1
         assert award["name"] == definition["name"] and award["awarded_at"]
         definition.update(name="冬日祭", icon="sync")
         await post("update", id=key, **definition)
@@ -130,9 +131,11 @@ def test_medal_management_and_profile_share_the_same_awards(dashboard):
         medal = next(item for item in updated["medals"] if item["id"] == key)
         assert medal["icon"] == "sync" and medal["name"] == "冬日祭"
         assert medal["awarded_at"] == award["awarded_at"]
+        assert medal["serial"] == award["serial"]
         assert (await post("revoke", id=key))["affected"] == 1
         assert key not in await profile()
         await post("grant", id=key)
+        assert (await profile())[key]["serial"] == 2
         await post("delete", id=key)
         assert key not in await profile()
         assert all(

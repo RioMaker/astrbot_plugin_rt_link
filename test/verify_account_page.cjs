@@ -48,7 +48,15 @@ async function main() {
         { id: "rating", name: "更上一层", description: "首次达成 Rating 9.00。", kind: "rating", threshold: 9, icon: "rating", enabled: true, holder_count: 12 },
         { id: "sync", name: "坚持练习", description: "累计同步 20 次成绩。", kind: "sync", threshold: 20, icon: "sync", enabled: false, holder_count: 0 },
       ];
-      rows[0].medals = [ { ...items[0], awarded_at: "2026-10-30T02:32:00Z" } ];
+      rows[0].medals = [ { ...items[0], serial: 1, awarded_at: "2026-10-30T02:32:00Z" } ];
+      const collection = Array.from({length: 101}, (_, i) => {
+        const kind = ["event", "rating", "sync"][i % 3];
+        const name = ["鼓友祭", "突破目标", "坚持练习"][i % 3];
+        return {id: `demo-${i}`, name: i === 99 ? "冬日祭特别纪念勋章与全勤奖励" : `${name} ${i + 1}`,
+          kind, icon: kind, description: `纪念活动第${i + 1}期`, threshold: kind === "event" ? 0 : i + 1,
+          enabled: true, serial: i === 100 ? 1000 : i + 1, holder_count: 1000,
+          awarded_at: new Date(Date.UTC(2026, 6, i + 1, 17)).toISOString()};
+      });
       rows[0].arts = arts.filter(art => art.id === "bound");
       window.medalAudit = [];
       let bot = derive({ owner_id: BOT, name: "可可子", is_bot: true, current_source: "kinoko", sources: [source("kinoko", false, null), source("sakura", false, null)] });
@@ -71,7 +79,7 @@ async function main() {
         apiGet: async (endpoint, query = {}) => {
           if (endpoint === "admin/medals") {
             if (window.medalsOffline) throw new Error("读取勋章失败");
-            return clone({ items, arts });
+            return clone({ items: window.largeWall ? collection : items, arts });
           }
           if (endpoint === "admin/settings") return clone(settings);
           if (endpoint === "admin/groups") {
@@ -89,6 +97,10 @@ async function main() {
           }
           if (endpoint === "admin/account") {
             const account = clone(query.owner_id ? rows.find((r) => r.owner_id === query.owner_id) : bot);
+            if (window.largeWall && query.owner_id) {
+              account.medals = clone(collection);
+              account.arts = arts;
+            }
             if (window.failMedalRead) {
               window.failMedalRead = false;
               account.medals = [];
@@ -196,7 +208,9 @@ async function main() {
     assert.equal(await page.locator("#dialog-title").innerText(), "太鼓玩家（33000001）");
     const owned = page.locator("#account-dialog .owned-medals");
     assert.match(await owned.innerText(), /初次连结/);
-    assert.match(await owned.innerText(), /2026\/10\/30 10:32 获得/);
+    assert.match(await owned.innerText(), /No\.001/);
+    assert.equal(await owned.locator(".detail-badge img + .tile-date").innerText(), "2026.10.30");
+    assert.equal(await owned.locator(".detail-badge").getAttribute("title"), "2026/10/30 10:32 获得");
     assert.equal(await owned.getByRole("button").count(), 0);
     assert.equal(await owned.locator("img").count(), 1);
     await page.evaluate(() => { window.failNextUsers = true; });
@@ -216,7 +230,34 @@ async function main() {
     assert(await page.locator("#account-dialog").evaluate(node => node.scrollWidth <= node.clientWidth));
     await page.screenshot({ path: path.join(output, "profile-mobile.png") });
     await page.locator("#close-dialog").click();
+    await page.evaluate(() => { window.largeWall = true; });
+    await page.getByRole("button", { name: "个人档案", exact: true }).click();
+    const tiles = owned.locator(".medal-tile");
+    await tiles.first().waitFor();
+    assert.equal(await tiles.count(), 12);
+    assert.equal(await tiles.first().locator(".tile-serial").innerText(), "No.1000");
+    assert.equal(await tiles.first().locator(".tile-date").innerText(), "2026.10.10");
+    assert.equal(await owned.locator(".medal-detail").isVisible(), false);
+    assert(await page.locator("#account-dialog").evaluate(node => node.scrollWidth <= node.clientWidth));
+    await page.screenshot({ path: path.join(output, "wall-mobile.png") });
+    await tiles.nth(1).click();
+    assert.match(await owned.locator(".medal-detail").innerText(), /冬日祭特别纪念勋章与全勤奖励/);
+    await tiles.nth(1).click();
+    assert.equal(await owned.locator(".medal-detail").isVisible(), false);
+    await owned.getByText("下一页").click();
+    assert.equal(await tiles.first().locator(".tile-serial").innerText(), "No.089");
+    await owned.getByLabel("勋章类型").selectOption("sync");
+    assert.match(await owned.locator(".medal-pager").innerText(), /33 枚 · 1 \/ 3/);
+    await owned.getByLabel("搜索勋章").fill("No.003");
+    assert.equal(await tiles.count(), 1);
+    await owned.getByLabel("搜索勋章").fill("未获得");
+    await owned.getByText("清除筛选").click();
+    assert.equal(await tiles.count(), 12);
     await page.setViewportSize({ width: 1280, height: 1000 });
+    await page.locator("#account-dialog").evaluate(n => { n.scrollTop = 0; });
+    await page.screenshot({ path: path.join(output, "wall-desktop.png") });
+    await page.locator("#close-dialog").click();
+    await page.evaluate(() => { window.largeWall = false; });
     await page.evaluate(() => { window.failMedalRead = true; });
     await page.getByRole("button", { name: "个人档案", exact: true }).click();
     assert.match(await owned.innerText(), /勋章暂时无法加载/);
@@ -356,6 +397,16 @@ async function main() {
     await page.locator("#refresh").click();
     await cards.first().waitFor();
     await page.screenshot({ path: path.join(output, "medals.png"), fullPage: true });
+    await page.evaluate(() => { window.largeWall = true; });
+    await page.locator("#refresh").click();
+    const catalog = page.locator("#medal-list");
+    await catalog.getByLabel("搜索勋章").waitFor();
+    assert.equal(await cards.count(), 12);
+    await catalog.getByText("下一页").click();
+    assert.match(await cards.first().innerText(), /鼓友祭 13/);
+    await catalog.getByLabel("搜索勋章").fill("冬日祭");
+    assert.equal(await cards.count(), 1);
+    await page.evaluate(() => { window.largeWall = false; });
     await page.evaluate(() => window.setTestTheme({ isDark: true }));
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole("button", { name: "配置", exact: true }).click();

@@ -221,7 +221,7 @@ async function mutate(account, source, action, credentials = {}) {
   if (state.pending) return;
   state.pending = account;
   if (account.is_bot) state.botVersion++;
-  const nodes = [...document.querySelectorAll(".account-content button, .account-content input, .account-content select")];
+  const nodes = [...document.querySelectorAll(".account-content :is(button,input,select):enabled")];
   nodes.forEach((n) => { n.disabled = true; });
   const messageRegion = () => !account.is_bot && dialog.open && state.owner === account.owner_id ? "dialog-notice" : "notice";
   const status = { sync: "正在同步成绩…", bind: "正在验证绑定凭据…", select: "正在切换来源…", unbind: "正在解绑…" };
@@ -263,23 +263,117 @@ function medalRule({ kind, threshold }) {
   }[kind];
 }
 
+const medalKinds = { bound: "账号绑定", rating: "RT 目标", sync: "同步任务", event: "活动纪念" };
+const medalsPerPage = 12;
+function medalNumber(medal) {
+  return Number.isSafeInteger(medal.serial) && medal.serial > 0 ? `No.${String(medal.serial).padStart(3, "0")}` : "";
+}
+
+// 档案和勋章库共用筛选与翻页。只挂载当前页，翻页不重新请求账号或图样。
+function browseMedals(host, items, render, view = {}) {
+  const tools = el("div", "medal-tools"), content = el("div", "medal-results");
+  const search = el("input"), kind = el("select");
+  search.type = "search";
+  search.placeholder = items.some(m => m.serial) ? "搜索勋章或编号" : "搜索名称或说明";
+  search.setAttribute("aria-label", "搜索勋章");
+  search.value = view.query || "";
+  kind.setAttribute("aria-label", "勋章类型");
+  kind.append(new Option("全部类型", ""));
+  for (const [key, label] of Object.entries(medalKinds)) kind.append(new Option(label, key));
+  kind.value = view.kind || "";
+  const pager = el("div", "medal-pager"), status = el("span");
+  status.setAttribute("role", "status");
+  const previous = el("button", "secondary", "上一页"), next = el("button", "secondary", "下一页");
+  previous.type = next.type = "button";
+  previous.onclick = () => show(view.page - 1);
+  next.onclick = () => show(view.page + 1);
+  pager.append(previous, status, next);
+  tools.append(search, kind, pager);
+  host.replaceChildren(tools, content);
+  function show(page) {
+    view.query = search.value;
+    view.kind = kind.value;
+    const query = search.value.trim().toLowerCase();
+    const filtered = items.filter(m => (!view.kind || m.kind === view.kind) &&
+      (!query || [m.name, m.description, medalRule(m), medalNumber(m)].some(s => s?.toLowerCase().includes(query))));
+    const pages = Math.max(1, Math.ceil(filtered.length / medalsPerPage));
+    view.page = Math.min(pages, Math.max(1, page));
+    tools.hidden = items.length <= 6 && !view.kind && !view.query;
+    previous.hidden = next.hidden = pages === 1;
+    previous.disabled = view.page === 1;
+    next.disabled = view.page === pages;
+    status.textContent = pages > 1 ? `${filtered.length} 枚 · ${view.page} / ${pages}` : `${filtered.length} 枚`;
+    const start = (view.page - 1) * medalsPerPage;
+    content.replaceChildren();
+    if (filtered.length) render(content, filtered.slice(start, start + medalsPerPage));
+    else content.append(el("p", "empty", "没有符合条件的勋章"),
+      button("清除筛选", "secondary", () => {
+        kind.value = search.value = "";
+        show(1);
+      }));
+  }
+  search.oninput = kind.onchange = () => show(1);
+  show(view.page || 1);
+}
+
 function ownedMedals({ medals = [], arts = [], medals_error }) {
   const section = el("section", "owned-medals");
   if (medals_error) {
     section.append(el("h3", "", "已获勋章"), el("p", "muted settings-status error", medals_error));
     return section;
   }
-  section.append(el("h3", "", `已获勋章 · ${medals.length}`));
-  if (!medals.length) section.append(el("p", "muted", "暂未获得勋章。"));
-  const list = el("div", "owned-grid");
-  for (const medal of medals) {
-    const item = el("article", "medal-info"), info = el("div");
-    info.append(el("strong", "", medal.name), el("p", "muted", medal.description || medalRule(medal)));
-    if (medal.awarded_at) info.append(el("small", "", `${date(medal.awarded_at)} 获得`));
-    item.append(medalImage(arts.find(art => art.id === medal.icon)), info);
-    list.append(item);
+  section.append(el("h3", "", `勋章墙 · ${medals.length} 枚`));
+  if (!medals.length) {
+    section.append(el("p", "muted", "暂未获得勋章。"));
+    return section;
   }
-  section.append(list);
+  const icons = new Map(arts.map(art => [art.id, art]));
+  const collection = [...medals].reverse();
+  const dayOf = medal => date(medal.awarded_at).split(" ")[0].replaceAll("/", ".");
+  const detail = el("article", "medal-info medal-detail");
+  detail.setAttribute("aria-live", "polite");
+  function select(medal) {
+    const info = el("div");
+    info.append(el("small", "", [medalNumber(medal), medalRule(medal)].filter(Boolean).join(" · ")), el("strong", "", medal.name));
+    if (medal.description) info.append(el("p", "muted", medal.description));
+    const badge = el("div", "detail-badge");
+    badge.title = `${date(medal.awarded_at)} 获得`;
+    badge.append(medalImage(icons.get(medal.icon)), el("small", "tile-date", dayOf(medal)));
+    detail.replaceChildren(badge, info);
+  }
+  if (medals.length === 1) {
+    select(collection[0]);
+    section.append(detail);
+    return section;
+  }
+  const wall = el("div");
+  section.append(wall);
+  browseMedals(wall, collection, (content, page) => {
+    const list = el("div", "owned-grid");
+    detail.hidden = true;
+    function choose(node, medal) {
+      const expanded = node.getAttribute("aria-pressed") === "true";
+      list.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+      detail.hidden = expanded;
+      if (expanded) return;
+      node.setAttribute("aria-pressed", "true");
+      select(medal);
+      detail.scrollIntoView({ block: "nearest" });
+    }
+    for (const medal of page) {
+      const tile = el("button", "medal-tile");
+      tile.type = "button";
+      tile.title = medal.name;
+      tile.setAttribute("aria-pressed", "false");
+      const day = dayOf(medal);
+      tile.setAttribute("aria-label", `查看${medal.name} ${medalNumber(medal)}，${day} 获得`);
+      tile.append(el("span", "tile-name", medal.name), el("span", "tile-serial", medalNumber(medal)),
+        medalImage(icons.get(medal.icon)), el("small", "tile-date", day));
+      tile.onclick = () => choose(tile, medal);
+      list.append(tile);
+    }
+    content.append(list, detail);
+  });
   return section;
 }
 
@@ -287,6 +381,7 @@ const medalDialog = $("medal-dialog"), medalForm = $("medal-form");
 const medalList = $("medal-list"), newMedal = $("new-medal");
 const medalActions = { create: "新建勋章", update: "修改", grant: "发放", revoke: "收回", delete: "删除" };
 let medalsBusy = false;
+let catalogView = {};
 
 function medalCard(medal, arts) {
   const card = el("article", "panel medal-card");
@@ -311,8 +406,16 @@ async function loadMedals(message = "") {
   notice("正在读取勋章…", false, "medals-notice");
   try {
     const { items, arts } = await api("medals");
-    medalList.replaceChildren(...items.map(medal => medalCard(medal, arts)));
-    if (!items.length) medalList.append(el("p", "empty", "暂无勋章，点击「新建勋章」添加第一枚。"));
+    if (items.length) {
+      browseMedals(medalList, items, (content, page) => {
+        const cards = el("div", "medal-cards");
+        cards.append(...page.map(medal => medalCard(medal, arts)));
+        content.append(cards);
+      }, catalogView);
+    } else {
+      catalogView = {};
+      medalList.replaceChildren(el("p", "empty", "暂无勋章，点击「新建勋章」添加第一枚。"));
+    }
     $("medal-count").textContent = `${items.length} 枚`;
     $("medal-count").hidden = false;
     newMedal.onclick = () => openMedal("create", {}, arts);
@@ -401,6 +504,7 @@ function openMedal(action, medal, arts) {
     medalsBusy = fields.disabled = cancel.disabled = submit.disabled = true;
     try {
       const result = await bridge.apiPost("admin/medals/change", body);
+      if (action === "create") catalogView = { page: Infinity };
       medalDialog.close();
       medalsBusy = false;
       await loadMedals(result.message);

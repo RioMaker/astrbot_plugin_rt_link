@@ -89,7 +89,7 @@ else:
 PLUGIN_NAME = "rt_link"
 PLUGIN_AUTHOR = "Rio"
 PLUGIN_DESC = "太鼓达人成绩查询、AI v2 Rating 与菌菌 / Sakura 账号管理"
-PLUGIN_VERSION = "v0.23.2"
+PLUGIN_VERSION = "v0.23.3"
 
 DEFAULT_AI_QUERY_LIMIT = 2
 REGISTERED_QUERY_TOOL = "query_rtlink_registered"
@@ -362,11 +362,11 @@ class RTLinkPlugin(Star):
 
     @filter.command("勋章")
     async def medals_cmd(self, event: AstrMessageEvent, args: str = ""):
-        """查看自己的勋章册，可指定页码。"""
-        if args and not re.fullmatch(r"[1-9][0-9]{0,5}", args):
-            yield event.plain_result("用法：/勋章 [页码] 或 /rtlink 勋章 [页码]")
+        """查看自己的勋章墙，可指定页码或按名称查看详情。"""
+        args = self._keyword((self._command_args(event, "勋章") or args).strip())
+        if args.isdecimal() and not re.fullmatch(r"[1-9][0-9]{0,5}", args):
+            yield event.plain_result("用法：/勋章 [页码或名称] 或 /rtlink 勋章 [页码或名称]")
             return
-        page = int(args or 1)
         try:
             items = await self.service.medals.owned(event.get_sender_id())
         except Exception as error:  # noqa: BLE001 -- 不向群聊泄露存储异常
@@ -376,6 +376,20 @@ class RTLinkPlugin(Star):
         if not items:
             yield event.plain_result("你还没有获得勋章。发送 /rtlink help 查看绑定方法。")
             return
+        if args and not args.isdecimal():
+            exact = [m for m in items if self._keyword(m["name"]) == args]
+            matches = exact or [m for m in items if args in self._keyword(m["name"])]
+            if not matches:
+                yield event.plain_result("未找到这枚勋章。用法：/勋章 [页码或名称]")
+            elif len(matches) == 1:
+                yield event.plain_result(medal_art.medal_detail(matches[0]))
+            else:
+                recent = matches[-medal_art.PAGE_SIZE:][::-1]
+                lines = [f"匹配 {len(matches)} 枚，显示最近 {len(recent)} 枚。请用完整名称查询。"]
+                lines.extend(f"{m['name']} · {medal_art.serial_label(m)}" for m in recent)
+                yield event.plain_result("\n".join(lines))
+            return
+        page = int(args or 1)
         start = (page - 1) * medal_art.PAGE_SIZE
         if start >= len(items):
             pages = (len(items) - 1) // medal_art.PAGE_SIZE + 1

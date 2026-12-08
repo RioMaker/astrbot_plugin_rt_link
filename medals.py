@@ -1,4 +1,4 @@
-"""QQ 维度的勋章簿。仅在主库保存定义、获得时间和成功同步次数。"""
+"""QQ 维度的勋章簿。主库按勋章独立分配发放编号。"""
 
 import asyncio
 import logging
@@ -93,19 +93,66 @@ def _local_rating(service, owner, binding):
     return None
 
 
+_AWARDS_TABLE = """
+    CREATE TABLE IF NOT EXISTS medal_awards (
+        owner_id TEXT NOT NULL, medal_id TEXT NOT NULL, awarded_at TEXT NOT NULL,
+        serial INTEGER NOT NULL CHECK(serial > 0),
+        PRIMARY KEY (owner_id, medal_id), UNIQUE (medal_id, serial)
+    )
+"""
+
+# 同一事务中分配下一个编号，只有真正插入的记录才触发计数器递增。
+_ISSUE = (
+    "INSERT INTO medal_awards (owner_id, medal_id, awarded_at, serial) "
+    "SELECT ?, id, ?, last_serial + 1 FROM medals WHERE "
+)
+_SKIP_OWNED = " ON CONFLICT(owner_id, medal_id) DO NOTHING"
+
+
+def _ensure_serials(conn):
+    if "serial" not in {
+        r["name"] for r in conn.execute("PRAGMA table_info(medal_awards)")
+    }:
+        # 旧版只有发放时间，同秒发放的记录按原写入顺序补号。
+        conn.execute(
+            "ALTER TABLE medals ADD COLUMN last_serial INTEGER NOT NULL DEFAULT 0"
+        )
+        conn.execute("ALTER TABLE medal_awards RENAME TO old_medal_awards")
+        conn.execute(_AWARDS_TABLE)
+        conn.execute("""
+            INSERT INTO medal_awards (rowid, owner_id, medal_id, awarded_at, serial)
+            SELECT rowid, owner_id, medal_id, awarded_at,
+                   ROW_NUMBER() OVER (PARTITION BY medal_id ORDER BY awarded_at, rowid)
+            FROM old_medal_awards
+        """)
+        conn.execute("""
+            UPDATE medals SET last_serial = (
+                SELECT COUNT(*) FROM medal_awards WHERE medal_id = medals.id
+            )
+        """)
+        conn.execute("DROP TABLE old_medal_awards")
+    # 收回只清除持有记录，不回退该勋章的计数器。
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS medal_serial_issued
+        AFTER INSERT ON medal_awards BEGIN
+            UPDATE medals SET last_serial = NEW.serial WHERE id = NEW.medal_id;
+        END
+    """)
+
+
 def _initialize(db):
     with db.transaction() as conn:
-        conn.executescript("""
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS medals (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
                 kind TEXT NOT NULL, threshold NUMERIC NOT NULL, icon TEXT NOT NULL,
-                enabled INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS medal_awards (
-                owner_id TEXT NOT NULL, medal_id TEXT NOT NULL, awarded_at TEXT NOT NULL,
-                PRIMARY KEY (owner_id, medal_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_medal_awards_medal ON medal_awards(medal_id);
+                enabled INTEGER NOT NULL, last_serial INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        conn.execute(_AWARDS_TABLE)
+        _ensure_serials(conn)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS medal_progress (
                 owner_id TEXT PRIMARY KEY, sync_count INTEGER NOT NULL
             );
@@ -117,7 +164,8 @@ def _initialize(db):
         )
         if first.rowcount:
             conn.execute(
-                "INSERT INTO medals VALUES ('bound', '初次连结', '首次成功绑定 RTLink 账号。', 'bound', 0, 'bound', 1)"
+                "INSERT INTO medals (id,name,description,kind,threshold,icon,enabled) "
+                "VALUES ('bound', '初次连结', '首次成功绑定 RTLink 账号。', 'bound', 0, 'bound', 1)"
             )
 
 
@@ -146,8 +194,7 @@ class MedalService:
         with self.db.transaction() as conn:
             now = now_iso()
             return conn.executemany(
-                "INSERT OR IGNORE INTO medal_awards "
-                "SELECT ?, id, ? FROM medals WHERE kind='bound' AND enabled=1",
+                _ISSUE + "kind='bound' AND enabled=1" + _SKIP_OWNED,
                 ((owner, now) for owner in owners),
             ).rowcount
 
@@ -175,10 +222,10 @@ class MedalService:
                 (owner,),
             )
             conn.execute(
-                "INSERT OR IGNORE INTO medal_awards "
-                "SELECT ?, id, ? FROM medals WHERE enabled=1 AND ("
+                _ISSUE + "enabled=1 AND ("
                 "(kind='rating' AND threshold<=?) OR (kind='sync' AND threshold<="
-                "(SELECT sync_count FROM medal_progress WHERE owner_id=?)))",
+                "(SELECT sync_count FROM medal_progress WHERE owner_id=?)))"
+                + _SKIP_OWNED,
                 (
                     owner,
                     now_iso(),
@@ -203,7 +250,8 @@ class MedalService:
                 )
             else:
                 rows = conn.execute(
-                    "SELECT m.*, a.awarded_at FROM medal_awards a JOIN medals m ON m.id=a.medal_id "
+                    "SELECT m.id, m.name, m.description, m.kind, m.threshold, m.icon, m.enabled, "
+                    "a.awarded_at, a.serial FROM medal_awards a JOIN medals m ON m.id=a.medal_id "
                     "WHERE a.owner_id=? ORDER BY a.awarded_at, a.rowid",
                     (owner,),
                 )
@@ -260,7 +308,8 @@ class MedalService:
                 raise MedalError("勋章不存在或已删除。")
             if action == "create":
                 conn.execute(
-                    "INSERT INTO medals VALUES (:id,:name,:description,:kind,:threshold,:icon,:enabled)",
+                    "INSERT INTO medals (id,name,description,kind,threshold,icon,enabled) "
+                    "VALUES (:id,:name,:description,:kind,:threshold,:icon,:enabled)",
                     {**data, "id": medal_id},
                 )
                 affected = 1
@@ -275,9 +324,9 @@ class MedalService:
                 conn.execute("UPDATE medals SET enabled=1 WHERE id=?", (medal_id,))
                 now = now_iso()
                 affected = conn.executemany(
-                    "INSERT OR IGNORE INTO medal_awards SELECT ?, id, ? FROM medals "
-                    "WHERE id=? AND (kind!='sync' OR threshold<="
-                    "(SELECT sync_count FROM medal_progress WHERE owner_id=?))",
+                    _ISSUE + "id=? AND (kind!='sync' OR threshold<="
+                    "(SELECT sync_count FROM medal_progress WHERE owner_id=?))"
+                    + _SKIP_OWNED,
                     ((owner, now, medal_id, owner) for owner in owners),
                 ).rowcount
             else:

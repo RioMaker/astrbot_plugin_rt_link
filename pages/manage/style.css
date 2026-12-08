@@ -41,8 +41,16 @@
 .medal-heading p{margin-top:6px}
 #medal-count{vertical-align:middle;margin-left:5px}
 #medals-notice{margin:12px 0}
-#medal-list,.owned-grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(min(345px,100%),1fr))}
-#medal-list>.empty{grid-column:1/-1}
+.medal-cards{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(min(345px,100%),1fr))}
+.medal-tools,.medal-pager{display:flex;align-items:center;gap:8px;font-size:13px}
+.medal-tools{margin-bottom:12px;flex-wrap:wrap}
+.medal-tools input{flex:1 1 140px;max-width:360px}
+.medal-tools select{width:auto;max-width:100%}
+.medal-pager{margin-left:auto;justify-content:space-between;font-variant-numeric:tabular-nums}
+.medal-pager span{white-space:nowrap;color:var(--muted)}
+.medal-pager button{padding:8px 12px}
+.medal-results:has(>.empty){text-align:center;padding:20px 0}
+.medal-results>.empty{padding:0 0 12px}
 .medal-card{display:flex;flex-direction:column;gap:9px;padding:20px;overflow-wrap:anywhere}
 .medal-info{display:flex;align-items:center;gap:14px;overflow-wrap:anywhere}
 .medal-info>div{min-width:0}
@@ -54,10 +62,28 @@ span.medal-image{display:grid;place-items:center;border-radius:50%;color:var(--a
 .medal-card .actions button:last-child{margin-left:auto}
 .owned-medals{margin-bottom:20px}
 .owned-medals h3{font-size:15px;margin-bottom:10px}
-.owned-grid{gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));max-height:260px;overflow:auto}
-.owned-grid article{padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);font-size:14px}
-.owned-grid .medal-image{width:60px;height:60px}
-.owned-grid .muted{margin:3px 0}
+.owned-grid{display:grid;gap:8px;grid-template-columns:repeat(6,minmax(0,1fr));margin-bottom:10px}
+.medal-tile{display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;gap:3px;min-width:0;padding:10px 4px;background:var(--surface);color:inherit;border:1px solid var(--line);border-radius:12px;font-size:13px}
+.medal-tile[aria-pressed=true]{border-color:var(--accent);background:var(--tint);color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.medal-tile .medal-image{width:min(76px,100%);height:auto;aspect-ratio:1}
+.tile-name{width:100%;overflow:hidden;text-overflow:ellipsis}
+.tile-serial,.tile-date{font-size:12px;line-height:1.35;font-variant-numeric:tabular-nums;font-weight:400}
+.tile-serial{color:#8e5a12;font-weight:600}
+:root[data-theme=dark] .tile-serial{color:#f3c982}
+.medal-detail{padding:12px 16px;border:1px solid var(--line);border-radius:12px;background:var(--surface);font-size:14px}
+.medal-detail strong{display:block;font-size:16px;margin:4px 0}
+.medal-detail .muted{margin:3px 0;white-space:pre-wrap}
+.medal-detail .medal-image{width:86px;height:86px}
+.detail-badge{display:grid;justify-items:center;gap:2px;flex:none;white-space:nowrap}
+@media(max-width:760px){
+  .owned-grid{grid-template-columns:repeat(auto-fit,minmax(min(84px,100%),1fr));gap:6px}
+  .medal-tile{font-size:12px;padding:7px 3px}
+  .tile-serial,.tile-date{font-size:11px}
+  .medal-detail{padding:10px;gap:10px}
+  .medal-detail .medal-image{width:60px;height:60px}
+  .medal-pager:has(button:not([hidden])){width:100%}
+  .medal-tools input{max-width:none;flex-basis:110px}
+}
 #medal-dialog{width:min(520px,calc(100% - 32px));overflow-wrap:anywhere}
 #medal-dialog fieldset{border:0;padding:0;margin:0;min-width:0}
 #medal-form,#medal-fields{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}

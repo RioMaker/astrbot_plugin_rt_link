@@ -1,13 +1,14 @@
 """两种来源共享勋章，使用隔离 SQLite 和合成账号，所有测试均可离线运行。"""
 
 import asyncio
+import sqlite3
 from pathlib import Path
 
 import pytest
 from test_sources import setup_services
 
 from account_identity import BOT_OWNER_ID
-from medals import MedalError
+from medals import MedalError, _initialize
 from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
 from source_service import MultiSourceService
 from storage import ScoreDatabase, load_charts
@@ -55,6 +56,81 @@ def restart(router):
 
 async def owned(router, owner="qq"):
     return {row["id"]: row for row in await router.medals.owned(owner)}
+
+
+def test_existing_awards_migrate_in_time_order_per_medal(tmp_path):
+    db = ScoreDatabase(tmp_path / "legacy.db")
+    try:
+        with db.transaction() as conn:
+            conn.executescript("""
+                CREATE TABLE medals (id TEXT PRIMARY KEY, name TEXT, description TEXT,
+                    kind TEXT, threshold NUMERIC, icon TEXT, enabled INTEGER);
+                CREATE TABLE medal_awards (owner_id TEXT, medal_id TEXT, awarded_at TEXT,
+                    PRIMARY KEY(owner_id,medal_id));
+                CREATE INDEX idx_medal_awards_medal ON medal_awards(medal_id);
+                INSERT INTO medals VALUES ('a','春','','event',0,'event',0),('b','秋','','event',0,'event',0);
+                INSERT INTO medal_awards VALUES ('p','a','2026-10-03'),('q','a','2026-10-01'),
+                    ('p','b','2026-10-03'),('r','a','2026-10-01');
+            """)
+        _initialize(db)
+        _initialize(db)
+        with db.transaction() as conn:
+            rows = conn.execute(
+                "SELECT owner_id,medal_id,serial FROM medal_awards ORDER BY rowid"
+            )
+            assert list(map(tuple, rows)) == [
+                ("p", "a", 3),
+                ("q", "a", 1),
+                ("p", "b", 1),
+                ("r", "a", 2),
+            ]
+            assert (
+                conn.execute("SELECT last_serial FROM medals WHERE id='a'").fetchone()[
+                    0
+                ]
+                == 3
+            )
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute("INSERT INTO medal_awards VALUES ('z','a','2026-10-04',1)")
+    finally:
+        db.close()
+
+
+def test_serial_is_per_definition_and_never_reused(system):
+    async def run():
+        router, _, _ = system
+        await router.medals.backfill()
+        assert (await owned(router))["bound"]["serial"] == 1
+        await router.bind("player2", "tk_test", "001234")
+        await router.bind_sakura("qq", "x" * 48)
+        assert (await owned(router, "player2"))["bound"]["serial"] == 2
+        first, second = [
+            (await router.medals.manage(definition("event", name=name)))["id"]
+            for name in ("春", "秋")
+        ]
+        grant = {"action": "grant", "id": first}
+        await asyncio.gather(*(router.medals.manage(grant) for _ in range(3)))
+        await router.bind("player3", "tk_test", "001234")
+        await router.medals.manage(grant)
+        await router.medals.manage({"action": "grant", "id": second})
+        for i, owner in enumerate(("qq", "player2", "player3"), 1):
+            awards = await owned(router, owner)
+            assert [awards[key]["serial"] for key in ("bound", first, second)] == [
+                i
+            ] * 3
+        await router.medals.manage({"action": "revoke", "id": first})
+        router = restart(router)
+        await router.medals.manage(grant)
+        assert (await owned(router))[first]["serial"] == 4
+        assert (await owned(router))[second]["serial"] == 1
+        task = (await router.medals.manage(definition("sync", 1)))["id"]
+        await asyncio.gather(
+            *(router.medals.after_sync(f"user{i}", 1) for i in range(32))
+        )
+        serials = [(await owned(router, f"user{i}"))[task]["serial"] for i in range(32)]
+        assert sorted(serials) == list(range(1, 33))
+
+    asyncio.run(run())
 
 
 def test_binding_backfill_revoke_and_delete_survive_restart(system):
