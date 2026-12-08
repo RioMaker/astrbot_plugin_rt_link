@@ -1,6 +1,6 @@
 # RTLink 指令与 AI 查询
 
-QQ 指令以 `/rtlink` 开头。发送 `/rtlink help` 可查看带绑定截图的普通用户帮助。管理员操作、AI 工具和复杂检索参数也在本文列出。
+QQ 指令以 `/rtlink` 开头，查看勋章也可以直接发送 `/勋章`。发送 `/rtlink help` 可查看带绑定截图的普通用户帮助。管理员操作、AI 工具和复杂检索参数也在本文列出。
 
 ---
 
@@ -13,6 +13,7 @@ QQ 指令以 `/rtlink` 开头。发送 `/rtlink help` 可查看带绑定截图�
 | `/rtlink bind sakura <token>` | 在 QQ 私聊绑定 Sakura 并选为当前来源。接口识别玩家 ID | `/rtlink bind sakura <48 位 Token>` |
 | `/rtlink source [kinoko\|sakura]` | 查看或切换当前来源，成绩、缓存和历史独立保存 | `/rtlink source sakura` |
 | `/rtlink unbind` | 解绑当前来源，保留历史与其他来源绑定 | `/rtlink unbind` |
+| `/勋章 [页码]` 或 `/rtlink 勋章 [页码]` | 查看自己的勋章册，按获得时间排列，每页 8 枚。群聊和私聊均可用，日期按北京时间显示 | `/勋章`、`/rtlink 勋章 2` |
 | `/rtlink score <曲名或ID>` | 查鬼和里魔王的单曲成绩，支持难度前缀、曲名别名和精确曲目 ID。已游玩但未参与评级时会注明原因或状态 | `/rtlink score 鬼夏祭`、`/rtlink score 1502` |
 | `/rtlink dan [年份] [区域] [段位] [曲名]` | 查段位道场课题曲、普通/金合格条件、开放时间与来源（覆盖 2022–2026 日版/国际版，以及国服 2023/2024/2025，以及 2026 五级～十段）。参数顺序不限，均可省略：只给曲名时反查该曲出现过的段位；只给年份+段位时列出完整三曲。曲名支持别名，也可写「鬼 天竺2000」限定难度 | `/rtlink dan 2026 十段`、`/rtlink dan 十段 国服`、`/rtlink dan 六天` |
 | `/rtlink 段位 …` | 上一条的中文写法 | `/rtlink 段位 2026 达人` |

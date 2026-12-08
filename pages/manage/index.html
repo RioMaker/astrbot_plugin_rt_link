@@ -15,6 +15,7 @@
     <nav aria-label="账号管理导航">
       <button id="tab-users" type="button" aria-current="page">用户列表</button>
       <button id="tab-bot" type="button">可可子账号</button>
+      <button id="tab-medals" type="button">勋章管理</button>
       <button id="tab-settings" type="button">配置</button>
     </nav>
     <p id="notice" role="status" aria-live="polite" hidden></p>
@@ -40,6 +41,17 @@
     <section id="bot-panel" aria-labelledby="tab-bot" hidden>
       <div class="bot-intro"><div class="avatar" aria-hidden="true">可</div><div><h2>可可子的成绩表</h2><p class="muted">可可子使用自己的绑定查询成绩、Rating 和练习建议。</p></div></div>
       <div id="bot-account" class="account-content"><p class="empty">正在读取可可子账号…</p></div>
+    </section>
+    <section id="medals-panel" aria-labelledby="tab-medals" hidden>
+      <header class="medal-heading">
+        <div>
+          <h2>勋章库 <span id="medal-count" class="chip" hidden></span></h2>
+          <p class="muted">按条件统一发放。收回会移除所有人的这枚勋章，并暂停自动发放。</p>
+        </div>
+        <button id="new-medal" type="button" disabled>新建勋章</button>
+      </header>
+      <p id="medals-notice" class="muted settings-status" role="status" hidden></p>
+      <div id="medal-list"></div>
     </section>
     <section id="settings-panel" aria-labelledby="tab-settings" hidden>
       <section class="panel" aria-labelledby="sync-settings-title">
@@ -172,9 +184,36 @@
     <p id="account-footnote" class="footnote">点击「同步成绩」拉取指定来源的最新成绩并计算 Rating。</p>
   </main>
   <dialog id="account-dialog" aria-labelledby="dialog-title">
-    <div class="dialog-heading"><h2 id="dialog-title">用户详情</h2><button id="close-dialog" type="button" class="secondary">关闭</button></div>
+    <div class="dialog-heading"><div><small>个人档案</small><h2 id="dialog-title"></h2></div><button id="close-dialog" type="button" class="secondary">关闭</button></div>
     <p id="dialog-notice" role="status" hidden></p>
     <div id="dialog-content" class="account-content"></div>
+  </dialog>
+  <dialog id="medal-dialog" aria-labelledby="medal-title">
+    <h2 id="medal-title"></h2>
+    <form id="medal-form">
+      <fieldset id="medal-fields">
+        <label>勋章名称<input name="name" required maxlength="32" pattern=".*\S.*" placeholder="例如，初次连结"></label>
+        <label>勋章说明（选填）<input name="description" maxlength="160" placeholder="向玩家说明获得这枚勋章的条件"></label>
+        <fieldset id="medal-art"><legend>勋章图样</legend><div id="medal-options"></div></fieldset>
+        <label>发放条件
+          <select name="kind">
+            <option value="bound">绑定任一成绩来源</option>
+            <option value="rating">目标 · Rating 达标</option>
+            <option value="sync">任务 · 累计同步成绩</option>
+            <option value="event">活动 · 发给当前已绑定用户</option>
+          </select>
+        </label>
+        <label hidden><span id="threshold-label"></span><input name="threshold" type="number" max="100000" required disabled></label>
+        <label class="sync-toggle"><input type="checkbox" name="enabled" role="switch">达成条件时自动发放</label>
+        <p class="muted" id="medal-help"></p>
+      </fieldset>
+      <p id="medal-confirm" hidden></p>
+      <p id="medal-error" class="muted settings-status error" role="alert" hidden></p>
+      <div class="actions">
+        <button id="medal-cancel" type="button" class="secondary">取消</button>
+        <button id="medal-submit" type="submit">保存</button>
+      </div>
+    </form>
   </dialog>
   <script type="module" src="./app.js"></script>
 </body>

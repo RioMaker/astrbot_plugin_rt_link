@@ -18,6 +18,8 @@ if __package__:
         leaderboard_groups,
         normalize_leaderboard_plans,
     )
+    from .medal_art import art_choices
+    from .medals import MedalError
     from .registered_queries import ACTIONS, EXAMPLES, PARAMETERS, QueryError
     from .service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
     from .source_service import SOURCE_NAMES
@@ -32,6 +34,8 @@ else:
         leaderboard_groups,
         normalize_leaderboard_plans,
     )
+    from medal_art import art_choices
+    from medals import MedalError
     from registered_queries import ACTIONS, EXAMPLES, PARAMETERS, QueryError
     from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
     from source_service import SOURCE_NAMES
@@ -357,12 +361,19 @@ class AdminAPI:
             ("queries/history", self.query_history, "GET"),
             ("queries/change", self.change_query, "POST"),
             ("queries/run", self.run_query, "POST"),
+            ("medals", self.medals, "GET"),
+            ("medals/change", self.change_medal, "POST"),
         ):
-            query_page = endpoint.startswith("queries")
-            wrapped = self.guard(handler, administrator=query_page,
-                                 query_keys={"id"} if endpoint == "queries/history" else set())
-            # Registered plugin name used by the Dashboard bridge.
-            title = "RTLink 查询管理" if query_page else "RTLink 账号管理"
+            section = endpoint.partition("/")[0]
+            wrapped = self.guard(
+                handler,
+                administrator=section in {"queries", "medals"},
+                query_keys={"id"} if endpoint == "queries/history" else set(),
+            )
+            title = {
+                "queries": "RTLink 查询管理",
+                "medals": "RTLink 勋章管理",
+            }.get(section, "RTLink 账号管理")
             self.plugin.context.register_web_api(
                 f"/rt_link/admin/{endpoint}", wrapped, [method], title
             )
@@ -394,7 +405,7 @@ class AdminAPI:
                 if administrator:
                     # The host also accepts scoped API keys and issues synthetic
                     # usernames for them. Only the configured Dashboard login
-                    # has access to query definitions and the debugger.
+                    # can manage queries and medals.
                     dashboard = self.plugin.context.get_config().get("dashboard") or {}
                     actual = request.username
                     if (not isinstance(actual, str) or actual.startswith("api_key:")
@@ -422,12 +433,57 @@ class AdminAPI:
         return await self.accounts.users(self.web.request.query)
 
     async def account(self):
-        return await self.accounts.account(
+        account = await self.accounts.account(
             self.web.request.query.get("owner_id", BOT_OWNER_ID)
         )
+        return await self._with_medals(account)
 
     async def action(self):
-        return await self.accounts.perform(await self._json_body())
+        result = await self.accounts.perform(await self._json_body())
+        result["account"] = await self._with_medals(result["account"])
+        return result
+
+    async def _with_medals(self, account):
+        # Keep the user list lightweight and release account locks before reading awards.
+        try:
+            owned = await self.plugin.service.medals.owned(account["owner_id"])
+            icons = {item["icon"] for item in owned}
+            arts = await asyncio.to_thread(art_choices) if icons else []
+        except Exception:  # noqa: BLE001 -- an account change may already be committed
+            from astrbot.api import logger
+
+            logger.warning("rt_link 个人档案暂时无法读取勋章。")
+            return {
+                **account,
+                "medals": [],
+                "arts": [],
+                "medals_error": "勋章暂时无法加载，请稍后重试。",
+            }
+        return {
+            **account,
+            "medals": owned,
+            "arts": [art for art in arts if art["id"] in icons],
+        }
+
+    async def medals(self):
+        items = await self.plugin.service.medals.catalog()
+        return {"items": items, "arts": await asyncio.to_thread(art_choices)}
+
+    async def change_medal(self):
+        data = await self._json_body()
+        try:
+            result = await self.plugin.service.medals.manage(data)
+        except MedalError as error:
+            raise AdminError(str(error)) from error
+        affected = result["affected"]
+        message = {
+            "create": "勋章已创建。",
+            "update": "勋章已修改。",
+            "grant": f"本次新增 {affected} 位持有者。",
+            "revoke": f"已收回 {affected} 枚勋章。",
+            "delete": f"勋章已删除，已清除 {affected} 条持有记录。",
+        }[data["action"]]
+        return {**result, "message": message}
 
     async def groups(self):
         return await leaderboard_groups(self.plugin.context)

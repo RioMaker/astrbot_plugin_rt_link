@@ -26,6 +26,7 @@ COMMANDS = (
     Command("source", "source_cmd", "/rtlink source [kinoko|sakura]",
             "查看当前来源，或切换到已绑定的来源", accepts_args=True),
     Command("unbind", "unbind", "/rtlink unbind", "解绑当前来源，保留历史成绩"),
+    Command("勋章", "medals_cmd", "/rtlink 勋章 [页码]", "查看自己的勋章和获得日期，也可用 /勋章", accepts_args=True),
     Command("update", "update_cmd", "/rtlink update", "立即同步当前来源的成绩"),
     Command("score", "score", "/rtlink score <曲名或ID>",
             "查单曲成绩，支持别名和难度前缀", accepts_args=True),

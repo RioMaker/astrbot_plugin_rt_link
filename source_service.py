@@ -1,7 +1,12 @@
-"""按用户选择路由到独立服务，数据库、凭据、缓存、历史及图片目录均不跨源。"""
+"""按用户选择路由到独立成绩服务，凭据和成绩历史按来源隔离，勋章归属 QQ。"""
 
 import asyncio
 from collections import defaultdict
+
+if __package__:
+    from .medals import MedalService
+else:
+    from medals import MedalService
 
 SOURCE_NAMES = {"kinoko": "菌菌", "sakura": "Sakura"}
 
@@ -55,6 +60,9 @@ class MultiSourceService:
         self.known_store = known_store
         self._users = defaultdict(asyncio.Lock)
         self._bindings_lock = asyncio.Lock()
+        self.medals = MedalService(self)
+        for service in self.services.values():
+            service.medals = self.medals
 
     async def current_source(self, qq):
         selected = (await self.selection_store.load()).get(qq, "kinoko")
@@ -140,6 +148,7 @@ class MultiSourceService:
             if result[0]:
                 await self._remember(qq, "kinoko", nickname=nickname, origin=origin or {})
                 await self._select(qq, "kinoko")
+                result = await self.medals.after_binding(qq, result)
             return result
 
     async def bind_sakura(self, qq, token, *, nickname="", origin=None):
@@ -148,6 +157,7 @@ class MultiSourceService:
             if result[0]:
                 await self._remember(qq, "sakura", nickname=nickname, origin=origin or {})
                 await self._select(qq, "sakura")
+                result = await self.medals.after_binding(qq, result)
             return result
 
     async def unbind(self, qq):

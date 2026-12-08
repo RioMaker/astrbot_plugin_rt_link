@@ -1,0 +1,291 @@
+"""QQ 维度的勋章簿。仅在主库保存定义、获得时间和成功同步次数。"""
+
+import asyncio
+import logging
+import sqlite3
+from uuid import uuid4
+
+if __package__:
+    from .account_identity import BOT_OWNER_ID
+    from .service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
+    from .storage import now_iso
+else:
+    from account_identity import BOT_OWNER_ID
+    from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
+    from storage import now_iso
+
+_KINDS = ("bound", "rating", "sync", "event")
+_FIELDS = {"name", "description", "kind", "threshold", "icon", "enabled"}
+_LOG = logging.getLogger(__name__)
+
+
+class MedalError(ValueError):
+    """可向管理页面展示的勋章操作错误。"""
+
+
+def _validate(data):
+    if not isinstance(data, dict):
+        raise MedalError("无效的勋章操作。")
+    action = data.get("action")
+    if action not in ("create", "update", "grant", "revoke", "delete"):
+        raise MedalError("未知勋章操作。")
+    keys = {"action"}
+    if action != "create":
+        keys.add("id")
+        if not isinstance(data.get("id"), str) or not 1 <= len(data["id"]) <= 64:
+            raise MedalError("无效的勋章编号。")
+    if action in ("create", "update"):
+        keys.update(_FIELDS)
+    if set(data) != keys:
+        raise MedalError("勋章操作字段不完整或包含多余字段。")
+    if action not in ("create", "update"):
+        return data
+
+    name, description = data["name"], data["description"]
+    if (
+        not isinstance(name, str)
+        or not 1 <= len(name.strip()) <= 32
+        or not name.strip().isprintable()
+    ):
+        raise MedalError("勋章名称应为 1 到 32 个可显示字符。")
+    if not isinstance(description, str) or len(description.strip()) > 160:
+        raise MedalError("勋章说明最多 160 个字符。")
+    kind, threshold = data["kind"], data["threshold"]
+    if kind not in _KINDS or data["icon"] not in _KINDS:
+        raise MedalError("无效的勋章规则或图案。")
+    if type(data["enabled"]) is not bool:
+        raise MedalError("启用状态必须是布尔值。")
+    if type(threshold) not in (int, float) or not 0 <= threshold <= 100000:
+        raise MedalError("勋章门槛须为 0 至 100000 的数字。")
+    if kind == "rating":
+        if not threshold or round(threshold, 2) != threshold:
+            raise MedalError("RT 门槛必须大于 0，最多两位小数。")
+    elif kind == "sync":
+        if not threshold or int(threshold) != threshold:
+            raise MedalError("同步次数须为正整数。")
+    elif threshold:
+        raise MedalError("绑定和活动勋章的门槛应为 0。")
+    return {**data, "name": name.strip(), "description": description.strip()}
+
+
+def _local_rating(service, owner, binding):
+    """批量发放时只认当前绑定对应的有效版本缓存，不触发外部同步。"""
+    if service.db is None or not isinstance(binding, dict):
+        return None
+    cache = service.db.get_rating_cache(owner)
+    if not isinstance(cache, dict):
+        return None
+    meta, summary = cache.get("meta"), cache.get("summary")
+    if (
+        cache.get("ratingUnavailable")
+        or cache.get("ratingAlgorithmVersion") != RATING_ALGORITHM_VERSION
+        or cache.get("_cacheSchema") != RATING_CACHE_SCHEMA
+        or not isinstance(meta, dict)
+        or not isinstance(summary, dict)
+        or str(meta.get("playerId") or "") != str(binding.get("player_id") or "")
+        or str(meta.get("server") or "")
+        != str(binding.get("server") or service.default_server)
+    ):
+        return None
+    rating = summary.get("rating")
+    if type(rating) in (int, float) and 0 <= rating <= 100000:
+        return round(rating, 2)
+    return None
+
+
+def _initialize(db):
+    with db.transaction() as conn:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS medals (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
+                kind TEXT NOT NULL, threshold NUMERIC NOT NULL, icon TEXT NOT NULL,
+                enabled INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS medal_awards (
+                owner_id TEXT NOT NULL, medal_id TEXT NOT NULL, awarded_at TEXT NOT NULL,
+                PRIMARY KEY (owner_id, medal_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_medal_awards_medal ON medal_awards(medal_id);
+            CREATE TABLE IF NOT EXISTS medal_progress (
+                owner_id TEXT PRIMARY KEY, sync_count INTEGER NOT NULL
+            );
+        """)
+        # 首次初始化标记独立于勋章定义，重启时不会恢复已删除的默认章。
+        first = conn.execute(
+            "INSERT OR IGNORE INTO kv(key, value_json, updated_at) VALUES('medals_seeded_v1', 'true', ?)",
+            (now_iso(),),
+        )
+        if first.rowcount:
+            conn.execute(
+                "INSERT INTO medals VALUES ('bound', '初次连结', '首次成功绑定 RTLink 账号。', 'bound', 0, 'bound', 1)"
+            )
+
+
+class MedalService:
+    def __init__(self, router):
+        self.router = router
+        self.db = router.services["kinoko"].db
+        if self.db is not None:
+            _initialize(self.db)
+
+    async def _bindings(self):
+        # 调用方持有路由绑定锁，避免获取跨来源不一致的名单。
+        owners = {}
+        for service in self.router.services.values():
+            for owner, binding in (await service.store.load()).items():
+                if (
+                    owner
+                    and owner != BOT_OWNER_ID
+                    and isinstance(binding, dict)
+                    and binding.get("player_id")
+                ):
+                    owners.setdefault(owner, []).append((service, binding))
+        return owners
+
+    def _award_bound(self, owners):
+        with self.db.transaction() as conn:
+            now = now_iso()
+            return conn.executemany(
+                "INSERT OR IGNORE INTO medal_awards "
+                "SELECT ?, id, ? FROM medals WHERE kind='bound' AND enabled=1",
+                ((owner, now) for owner in owners),
+            ).rowcount
+
+    async def backfill(self):
+        if self.db is None:
+            return 0
+        async with self.router._bindings_lock:
+            return await asyncio.to_thread(self._award_bound, await self._bindings())
+
+    async def after_binding(self, owner, result):
+        if self.db is None or owner == BOT_OWNER_ID:
+            return result
+        try:
+            if await asyncio.to_thread(self._award_bound, [owner]):
+                return True, result[1] + "\n获得新勋章！发送 /勋章 查看。"
+        except (sqlite3.Error, OSError):  # 已成功保存的绑定不应因勋章异常而报错。
+            _LOG.warning("RTLink 绑定勋章暂未发放，将在后续查询时补发。")
+        return result
+
+    def _sync(self, owner, rating):
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO medal_progress VALUES (?, 1) ON CONFLICT(owner_id) "
+                "DO UPDATE SET sync_count=sync_count+1",
+                (owner,),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO medal_awards "
+                "SELECT ?, id, ? FROM medals WHERE enabled=1 AND ("
+                "(kind='rating' AND threshold<=?) OR (kind='sync' AND threshold<="
+                "(SELECT sync_count FROM medal_progress WHERE owner_id=?)))",
+                (
+                    owner,
+                    now_iso(),
+                    round(rating, 2) if rating is not None else None,
+                    owner,
+                ),
+            )
+
+    async def after_sync(self, owner, rating):
+        if self.db is not None and owner != BOT_OWNER_ID:
+            try:
+                await asyncio.to_thread(self._sync, owner, rating)
+            except (sqlite3.Error, OSError):
+                _LOG.warning("RTLink 已同步成绩，本次勋章进度记录失败。")
+
+    def _read(self, owner=None):
+        with self.db.transaction() as conn:
+            if owner is None:
+                rows = conn.execute(
+                    "SELECT m.*, COUNT(a.owner_id) AS holder_count FROM medals m "
+                    "LEFT JOIN medal_awards a ON m.id=a.medal_id GROUP BY m.id ORDER BY m.rowid"
+                )
+            else:
+                rows = conn.execute(
+                    "SELECT m.*, a.awarded_at FROM medal_awards a JOIN medals m ON m.id=a.medal_id "
+                    "WHERE a.owner_id=? ORDER BY a.awarded_at, a.rowid",
+                    (owner,),
+                )
+            return [{**row, "enabled": bool(row["enabled"])} for row in rows]
+
+    async def catalog(self):
+        return await asyncio.to_thread(self._read) if self.db is not None else []
+
+    async def owned(self, owner):
+        if self.db is None or not owner or owner == BOT_OWNER_ID:
+            return []
+        async with self.router._bindings_lock:
+            for service in self.router.services.values():
+                binding = await service._binding(owner)
+                if isinstance(binding, dict) and binding.get("player_id"):
+                    await asyncio.to_thread(self._award_bound, [owner])
+                    break
+        return await asyncio.to_thread(self._read, owner)
+
+    async def manage(self, data):
+        data = _validate(data)
+        if self.db is None:
+            raise MedalError("勋章数据库暂不可用。")
+        async with self.router._bindings_lock:
+            owners = await self._bindings() if data["action"] == "grant" else None
+            return await asyncio.to_thread(self._change, data, owners)
+
+    def _change(self, data, owners):
+        action = data["action"]
+        medal_id = data.get("id") or uuid4().hex
+        if action == "grant":
+            # 在主库锁外查询各来源，避免再次进入同一 SQLite 锁。
+            with self.db.transaction() as conn:
+                rule = conn.execute(
+                    "SELECT kind, threshold FROM medals WHERE id=?", (medal_id,)
+                ).fetchone()
+            if rule and rule["kind"] == "rating":
+                owners = [
+                    owner
+                    for owner, sources in owners.items()
+                    if any(
+                        (rating := _local_rating(service, owner, binding)) is not None
+                        and rating >= rule["threshold"]
+                        for service, binding in sources
+                    )
+                ]
+        with self.db.transaction() as conn:
+            if (
+                action != "create"
+                and not conn.execute(
+                    "SELECT 1 FROM medals WHERE id=?", (medal_id,)
+                ).fetchone()
+            ):
+                raise MedalError("勋章不存在或已删除。")
+            if action == "create":
+                conn.execute(
+                    "INSERT INTO medals VALUES (:id,:name,:description,:kind,:threshold,:icon,:enabled)",
+                    {**data, "id": medal_id},
+                )
+                affected = 1
+            elif action == "update":
+                conn.execute(
+                    "UPDATE medals SET name=:name, description=:description, kind=:kind, "
+                    "threshold=:threshold, icon=:icon, enabled=:enabled WHERE id=:id",
+                    data,
+                )
+                affected = 1
+            elif action == "grant":
+                conn.execute("UPDATE medals SET enabled=1 WHERE id=?", (medal_id,))
+                now = now_iso()
+                affected = conn.executemany(
+                    "INSERT OR IGNORE INTO medal_awards SELECT ?, id, ? FROM medals "
+                    "WHERE id=? AND (kind!='sync' OR threshold<="
+                    "(SELECT sync_count FROM medal_progress WHERE owner_id=?))",
+                    ((owner, now, medal_id, owner) for owner in owners),
+                ).rowcount
+            else:
+                affected = conn.execute(
+                    "DELETE FROM medal_awards WHERE medal_id=?", (medal_id,)
+                ).rowcount
+                if action == "delete":
+                    conn.execute("DELETE FROM medals WHERE id=?", (medal_id,))
+                else:
+                    conn.execute("UPDATE medals SET enabled=0 WHERE id=?", (medal_id,))
+        return {"id": medal_id, "affected": affected}

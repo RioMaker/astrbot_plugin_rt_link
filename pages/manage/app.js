@@ -66,7 +66,7 @@ function renderUsers(data) {
   for (const row of data.items) {
     const tr = el("tr"), user = el("td", "user-identity"), origin = el("td", "binding-origin"), sources = el("td"), sync = el("td"), rating = el("td"), action = el("td");
     const name = row.name || row.owner_id;
-    user.append(el("span", "name", name));
+    user.append(button(name, "name", () => openAccount(row.owner_id)));
     if (name !== row.owner_id) user.append(el("small", "", row.owner_id));
     const previous = row.sources.filter((source) => source.ever_bound);
     for (const source of previous) {
@@ -88,7 +88,7 @@ function renderUsers(data) {
     sync.append(el("span", "", date(row.last_sync_at)));
     rating.append(el("span", row.rating === null ? "muted" : "rating", ratingText(row)), el("small", "", names[row.current_source]));
     if (row.rating_at) rating.append(el("small", "", `评级于 ${date(row.rating_at)}`));
-    action.append(button("管理", "secondary", () => openAccount(row.owner_id)));
+    action.append(button("个人档案", "secondary", () => openAccount(row.owner_id)));
     tr.append(user, origin, sources, sync, rating, action); body.append(tr);
   }
   if (!data.items.length) tableMessage(data.stats.total ? "没有符合条件的用户记录" : "暂无绑定记录");
@@ -164,9 +164,10 @@ function input(name, type, placeholder, value = "") {
 function renderAccount(container, account) {
   container.replaceChildren();
   const summary = el("div", "account-summary"), info = el("div");
-  info.append(el("span", "", `${names[account.current_source]} · 当前来源`));
+  info.append(el("span", "", `${names[account.current_source]} · 当前来源 Rating`));
   if (account.rating_at) info.append(el("small", "", `Rating 更新于 ${date(account.rating_at)}`));
   summary.append(el("strong", "", ratingText(account)), info); container.append(summary);
+  if (!account.is_bot) container.append(ownedMedals(account));
   const grid = el("div", "source-grid");
   for (const source of account.sources) {
     const card = el("article", "source-card"), header = el("div", "source-header"), badges = el("div");
@@ -241,6 +242,179 @@ async function mutate(account, source, action, credentials = {}) {
     nodes.forEach((n) => { n.disabled = false; });
   }
 }
+
+function medalImage(art) {
+  const fallback = el("span", "medal-image", art?.name?.slice(0, 1) || "章");
+  fallback.setAttribute("aria-hidden", "true");
+  if (!art?.image?.startsWith("data:image/png;base64,")) return fallback;
+  const image = el("img", "medal-image");
+  image.alt = "";
+  image.onerror = () => image.replaceWith(fallback);
+  image.src = art.image;
+  return image;
+}
+
+function medalRule({ kind, threshold }) {
+  return {
+    bound: "绑定任一成绩来源",
+    rating: `任一已绑定来源 Rating ≥ ${Number(threshold).toFixed(2)}`,
+    sync: `累计同步成绩 ≥ ${threshold} 次`,
+    event: "活动 · 当前已绑定用户",
+  }[kind];
+}
+
+function ownedMedals({ medals = [], arts = [], medals_error }) {
+  const section = el("section", "owned-medals");
+  if (medals_error) {
+    section.append(el("h3", "", "已获勋章"), el("p", "muted settings-status error", medals_error));
+    return section;
+  }
+  section.append(el("h3", "", `已获勋章 · ${medals.length}`));
+  if (!medals.length) section.append(el("p", "muted", "暂未获得勋章。"));
+  const list = el("div", "owned-grid");
+  for (const medal of medals) {
+    const item = el("article", "medal-info"), info = el("div");
+    info.append(el("strong", "", medal.name), el("p", "muted", medal.description || medalRule(medal)));
+    if (medal.awarded_at) info.append(el("small", "", `${date(medal.awarded_at)} 获得`));
+    item.append(medalImage(arts.find(art => art.id === medal.icon)), info);
+    list.append(item);
+  }
+  section.append(list);
+  return section;
+}
+
+const medalDialog = $("medal-dialog"), medalForm = $("medal-form");
+const medalList = $("medal-list"), newMedal = $("new-medal");
+const medalActions = { create: "新建勋章", update: "修改", grant: "发放", revoke: "收回", delete: "删除" };
+let medalsBusy = false;
+
+function medalCard(medal, arts) {
+  const card = el("article", "panel medal-card");
+  const header = el("div", "medal-info"), info = el("div");
+  const mode = medal.kind === "event" ? "手动发放" : medal.enabled ? "自动发放" : "已暂停";
+  info.append(el("h3", "", medal.name), chip(mode, medal.enabled ? "" : "quiet"), el("small", "", `${medal.holder_count} 人持有`));
+  header.append(medalImage(arts.find(art => art.id === medal.icon)), info);
+  card.append(header, el("p", "medal-rule", medalRule(medal)));
+  if (medal.description) card.append(el("p", "muted", medal.description));
+  const actions = el("div", "actions");
+  for (const [action, style] of [["grant", ""], ["update", "secondary"], ["revoke", "secondary"], ["delete", "danger"]]) {
+    actions.append(button(medalActions[action], style, () => openMedal(action, medal, arts)));
+  }
+  card.append(actions);
+  return card;
+}
+
+async function loadMedals(message = "") {
+  if (medalsBusy) return;
+  medalsBusy = true;
+  newMedal.disabled = medalList.inert = true;
+  notice("正在读取勋章…", false, "medals-notice");
+  try {
+    const { items, arts } = await api("medals");
+    medalList.replaceChildren(...items.map(medal => medalCard(medal, arts)));
+    if (!items.length) medalList.append(el("p", "empty", "暂无勋章，点击「新建勋章」添加第一枚。"));
+    $("medal-count").textContent = `${items.length} 枚`;
+    $("medal-count").hidden = false;
+    newMedal.onclick = () => openMedal("create", {}, arts);
+    newMedal.disabled = medalList.inert = false;
+    notice(message, false, "medals-notice");
+  } catch (error) {
+    medalList.replaceChildren();
+    $("medal-count").hidden = true;
+    notice(message + (error.message || "读取勋章失败，请刷新重试。"), true, "medals-notice");
+  } finally {
+    medalsBusy = false;
+  }
+}
+
+function updateMedalFields() {
+  const { kind, threshold, enabled } = medalForm.elements;
+  const rating = kind.value === "rating", sync = kind.value === "sync";
+  threshold.parentElement.hidden = threshold.disabled = !rating && !sync;
+  $("threshold-label").textContent = rating ? "最低 Rating" : "至少成功同步几次";
+  threshold.min = threshold.step = rating ? "0.01" : "1";
+  enabled.parentElement.hidden = kind.value === "event";
+  $("medal-help").textContent = {
+    bound: "启用后，新绑定用户可自动获得勋章。已有绑定也会补发。",
+    rating: "任一已绑定来源的 Rating 达标即可获得。可用「发放」为已达标用户补发。",
+    sync: "从启用勋章系统起，合计各来源成功同步次数，包含定时同步。读取缓存不计入。",
+    event: "保存后点击「发放」，统一发给当时已绑定的用户。",
+  }[kind.value];
+}
+
+function openMedal(action, medal, arts) {
+  const editing = action === "create" || action === "update";
+  const submit = $("medal-submit"), fields = $("medal-fields"), cancel = $("medal-cancel");
+  const { kind, threshold, enabled } = medalForm.elements;
+  medalForm.reset();
+  notice("", false, "medal-error");
+  $("medal-title").textContent = action === "create" ? medalActions[action] : `${medalActions[action]}「${medal.name}」`;
+  submit.textContent = editing ? "保存" : `确认${medalActions[action]}`;
+  submit.className = ["delete", "revoke"].includes(action) ? "danger" : "";
+  fields.hidden = fields.disabled = !editing;
+  $("medal-confirm").hidden = editing;
+  if (editing) {
+    medalForm.elements.name.value = medal.name || "";
+    medalForm.elements.description.value = medal.description || "";
+    kind.value = medal.kind || "event";
+    threshold.value = medal.threshold || "";
+    enabled.checked = medal.enabled ?? true;
+    $("medal-options").replaceChildren();
+    for (const art of arts) {
+      const label = el("label"), radio = el("input");
+      radio.type = "radio";
+      radio.name = "icon";
+      radio.value = art.id;
+      radio.required = true;
+      radio.checked = art.id === (medal.icon || kind.value);
+      label.append(radio, medalImage(art), el("span", "", art.name));
+      $("medal-options").append(label);
+    }
+    let followRule = action === "create";
+    $("medal-options").onchange = () => { followRule = false; };
+    kind.onchange = () => {
+      if (followRule) medalForm.elements.icon.value = kind.value;
+      updateMedalFields();
+    };
+    updateMedalFields();
+  } else {
+    const event = medal.kind === "event";
+    $("medal-confirm").textContent = {
+      grant: `统一发给符合条件的已绑定用户（${medalRule(medal)}），每人仅持有一枚。${!event && !medal.enabled ? "本次发放将恢复自动发放。" : ""}`,
+      revoke: `将从全部 ${medal.holder_count} 名持有者的档案中收回这枚勋章。${event ? "" : "同时暂停自动发放。"}保留勋章定义。`,
+      delete: `将永久删除勋章和全部 ${medal.holder_count} 名持有者的获得记录。此操作无法撤销。`,
+    }[action];
+  }
+  medalForm.onsubmit = async event => {
+    event.preventDefault();
+    if (medalsBusy) return;
+    const body = { action };
+    if (medal.id) body.id = medal.id;
+    if (editing) Object.assign(body, {
+      name: medalForm.elements.name.value.trim(),
+      description: medalForm.elements.description.value.trim(),
+      icon: medalForm.elements.icon.value,
+      kind: kind.value,
+      threshold: threshold.disabled ? 0 : threshold.valueAsNumber,
+      enabled: kind.value !== "event" && enabled.checked,
+    });
+    medalsBusy = fields.disabled = cancel.disabled = submit.disabled = true;
+    try {
+      const result = await bridge.apiPost("admin/medals/change", body);
+      medalDialog.close();
+      medalsBusy = false;
+      await loadMedals(result.message);
+    } catch (error) {
+      notice(error.message || "勋章操作失败，请重试。", true, "medal-error");
+    } finally {
+      medalsBusy = cancel.disabled = submit.disabled = false;
+      fields.disabled = !editing;
+    }
+  };
+  medalDialog.showModal();
+}
+$("medal-cancel").onclick = () => medalDialog.close();
+medalDialog.oncancel = event => { if (medalsBusy) event.preventDefault(); };
 
 function groupChecks(plan) {
   return Array.from(plan.querySelectorAll(".group-list input"));
@@ -531,18 +705,19 @@ async function syncSettings(section) {
 async function tab(name) {
   state.tab = name;
   if (name !== "users") state.accountVersion++;
-  for (const key of ["users", "bot", "settings"]) {
+  for (const key of ["users", "bot", "medals", "settings"]) {
     $(`${key}-panel`).hidden = key !== name;
     if (key === name) $(`tab-${key}`).setAttribute("aria-current", "page"); else $(`tab-${key}`).removeAttribute("aria-current");
   }
-  $("account-footnote").hidden = name === "settings";
-  $("refresh").textContent = name === "settings" ? "刷新配置" : "刷新记录";
-  if (name === "settings") notice("", false, "notice");
-  const load = { users: loadUsers, bot: loadBot, settings: syncSettings }[name];
+  $("account-footnote").hidden = name === "settings" || name === "medals";
+  $("refresh").textContent = { settings: "刷新配置", medals: "刷新勋章" }[name] || "刷新记录";
+  if ($("account-footnote").hidden) notice("", false, "notice");
+  const load = { users: loadUsers, bot: loadBot, medals: loadMedals, settings: syncSettings }[name];
   await load();
 }
 $("tab-users").onclick = () => run(() => tab("users"));
 $("tab-bot").onclick = () => run(() => tab("bot"));
+$("tab-medals").onclick = () => run(() => tab("medals"));
 $("tab-settings").onclick = () => run(() => tab("settings"));
 $("refresh-groups").onclick = loadGroups;
 $("refresh").onclick = () => run(() => tab(state.tab), $("refresh"));

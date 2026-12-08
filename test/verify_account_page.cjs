@@ -6,6 +6,13 @@ const http = require("node:http");
 const { chromium } = require(process.argv[2] || "playwright");
 const root = path.resolve(__dirname, "../pages/manage");
 const output = path.resolve(process.env.RTLINK_UI_TEST_OUTPUT || path.join(__dirname, "tmp/account-admin-ui"));
+// Pass JSON from medal_art.art_choices() for screenshots with production artwork.
+const medalArts = process.env.RTLINK_UI_MEDAL_ART
+  ? JSON.parse(fs.readFileSync(process.env.RTLINK_UI_MEDAL_ART, "utf8"))
+  : ["bound", "rating", "sync", "event"].map((id, i) => ({
+    id, name: ["绑定", "目标", "任务", "活动"][i],
+    image: "data:image/png;base64," + fs.readFileSync(path.resolve(root, "../../resource/profile/" + ["ok", "crown-ap", "crown-clear", "crown-fc"][i] + ".png")).toString("base64"),
+  }));
 
 async function main() {
   fs.mkdirSync(output, { recursive: true });
@@ -21,7 +28,7 @@ async function main() {
     const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.addInitScript(() => {
+    await page.addInitScript((arts) => {
       const BOT = "__rtlink_ai__";
       const source = (key, bound, rating) => ({ source: key, label: key, bound, ever_bound: bound, player_id: bound ? "001234" : "", server: bound ? "cn" : "", last_sync_at: bound && rating !== null ? "2026-10-30T02:32:00Z" : null, rating_at: bound && rating !== null ? "2026-10-30T02:32:00Z" : null, rating: bound ? rating : null, rating_state: !bound ? "unbound" : rating === null ? "needs_sync" : "available", score_count: bound ? 250 : null });
       const derive = (row) => {
@@ -36,6 +43,14 @@ async function main() {
       rows[3] = derive(rows[3]);
       rows[25].name = '<img src="x" onerror="window.injected=true">';
       rows[25].sources[1].binding_origin = { kind: "private", group_id: "44556699", group_name: rows[25].name };
+      const items = [
+        { id: "bound", name: "初次连结", description: "首次成功绑定 RTLink 账号。", kind: "bound", threshold: 0, icon: "bound", enabled: true, holder_count: 26 },
+        { id: "rating", name: "更上一层", description: "首次达成 Rating 9.00。", kind: "rating", threshold: 9, icon: "rating", enabled: true, holder_count: 12 },
+        { id: "sync", name: "坚持练习", description: "累计同步 20 次成绩。", kind: "sync", threshold: 20, icon: "sync", enabled: false, holder_count: 0 },
+      ];
+      rows[0].medals = [ { ...items[0], awarded_at: "2026-10-30T02:32:00Z" } ];
+      rows[0].arts = arts.filter(art => art.id === "bound");
+      window.medalAudit = [];
       let bot = derive({ owner_id: BOT, name: "可可子", is_bot: true, current_source: "kinoko", sources: [source("kinoko", false, null), source("sakura", false, null)] });
       const settings = {
         ai_query_limit_per_message: 2,
@@ -54,6 +69,10 @@ async function main() {
         ready: async () => ({ isDark: false }),
         onContext: (handler) => { window.setTestTheme = handler; },
         apiGet: async (endpoint, query = {}) => {
+          if (endpoint === "admin/medals") {
+            if (window.medalsOffline) throw new Error("读取勋章失败");
+            return clone({ items, arts });
+          }
           if (endpoint === "admin/settings") return clone(settings);
           if (endpoint === "admin/groups") {
             if (window.groupsOffline) throw new Error("offline");
@@ -70,6 +89,11 @@ async function main() {
           }
           if (endpoint === "admin/account") {
             const account = clone(query.owner_id ? rows.find((r) => r.owner_id === query.owner_id) : bot);
+            if (window.failMedalRead) {
+              window.failMedalRead = false;
+              account.medals = [];
+              account.medals_error = "勋章暂时无法加载，请稍后重试。";
+            }
             if (window.holdNextAccountRead) {
               window.holdNextAccountRead = false;
               await new Promise((resolve) => { window.finishAccountRead = resolve; });
@@ -85,6 +109,23 @@ async function main() {
           return clone({ items: filtered.slice((p - 1) * size, p * size), total: filtered.length, page: p, page_size: size, stats: { total: 26, bound: 26, unbound: 0 } });
         },
         apiPost: async (endpoint, data) => {
+          if (endpoint === "admin/medals/change") {
+            window.medalAudit.push(data);
+            if (window.failMedalChange) {
+              window.failMedalChange = false;
+              throw new Error("勋章保存失败");
+            }
+            const { action, ...fields } = data;
+            const item = items.find(m => m.id === data.id);
+            if (action === "create") items.push({ ...fields, id: "created", holder_count: 0 });
+            if (action === "update") Object.assign(item, fields);
+            if (action === "grant" || action === "revoke") {
+              item.holder_count = action === "grant" ? 26 : 0;
+              item.enabled = action === "grant";
+            }
+            if (action === "delete") items.splice(items.indexOf(item), 1);
+            return { message: "勋章操作完成" };
+          }
           if (endpoint === "admin/settings/save") {
             if (window.failSettingsSave) {
               window.failSettingsSave = false;
@@ -122,7 +163,7 @@ async function main() {
             Number.isInteger(data.auto_sync_month_day) && data.auto_sync_weekday.startsWith("周")) return;
         throw new Error("无效的配置请求。");
       }
-    });
+    }, medalArts);
     const url = `http://127.0.0.1:${server.address().port}/`;
     await page.goto(url);
     await page.waitForFunction(() => document.getElementById("stat-total").textContent === "26");
@@ -149,18 +190,41 @@ async function main() {
     await page.waitForFunction(() => document.querySelectorAll("tbody tr").length === 20);
     await page.getByRole("button", { name: "搜索", exact: true }).click();
     await page.waitForFunction(() => document.querySelectorAll("tbody tr").length === 1);
-    await page.getByRole("button", { name: "管理", exact: true }).click();
+    await page.getByRole("button", { name: "个人档案", exact: true }).click();
     assert.equal(await page.locator("dialog[open] .source-card").count(), 2);
     assert.equal(await page.locator("#dialog-title").innerText(), "太鼓玩家（33000001）");
+    const owned = page.locator("#account-dialog .owned-medals");
+    assert.match(await owned.innerText(), /初次连结/);
+    assert.match(await owned.innerText(), /2026\/10\/30 10:32 获得/);
+    assert.equal(await owned.getByRole("button").count(), 0);
+    assert.equal(await owned.locator("img").count(), 1);
     await page.evaluate(() => { window.failNextUsers = true; });
     await page.getByRole("button", { name: "设为当前来源", exact: true }).click();
     await page.waitForFunction(() => document.getElementById("dialog-notice").textContent === "操作完成");
     await page.locator("#users-notice").waitFor();
+    assert.match(await owned.innerText(), /初次连结/);
     await page.getByRole("button", { name: "关闭", exact: true }).click();
     await page.waitForFunction(() => document.getElementById("dialog-content").childElementCount === 0);
+    await page.locator("#refresh").click();
+    await page.locator("#users-notice").waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "个人档案", exact: true }).click();
+    await owned.waitFor();
+    assert.equal(await page.locator("#dialog-content .account-summary strong").innerText(), "8.72");
+    await page.screenshot({ path: path.join(output, "profile.png") });
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert(await page.locator("#account-dialog").evaluate(node => node.scrollWidth <= node.clientWidth));
+    await page.screenshot({ path: path.join(output, "profile-mobile.png") });
+    await page.locator("#close-dialog").click();
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await page.evaluate(() => { window.failMedalRead = true; });
+    await page.getByRole("button", { name: "个人档案", exact: true }).click();
+    assert.match(await owned.innerText(), /勋章暂时无法加载/);
+    assert.doesNotMatch(await owned.innerText(), /暂未获得/);
+    assert.equal(await page.locator("#dialog-content .source-card").count(), 2);
+    await page.locator("#close-dialog").click();
 
     await page.evaluate(() => { window.holdNextAccountRead = true; });
-    await page.getByRole("button", { name: "管理", exact: true }).click();
+    await page.getByRole("button", { name: "太鼓玩家", exact: true }).click();
     await page.waitForFunction(() => typeof window.finishAccountRead === "function");
 
     await page.getByRole("button", { name: "可可子账号", exact: true }).click();
@@ -214,6 +278,85 @@ async function main() {
     await page.setViewportSize({ width: 390, height: 844 });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     await page.screenshot({ path: path.join(output, "bot-mobile-dark.png"), fullPage: true });
+    await page.getByRole("button", { name: "勋章管理" }).click();
+    const cards = page.locator(".medal-card");
+    await cards.first().waitFor();
+    assert.equal(await cards.count(), 3);
+    assert.match(await cards.nth(1).innerText(), /Rating ≥ 9.00/);
+    assert.match(await cards.nth(2).innerText(), /已暂停/);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await page.screenshot({ path: path.join(output, "medals-mobile-dark.png"), fullPage: true });
+    const editor = page.locator("#medal-dialog");
+    const submitMedal = editor.locator("#medal-submit");
+    await page.locator("#new-medal").click();
+    const medalName = editor.getByLabel("勋章名称");
+    const medalKind = editor.getByLabel("发放条件");
+    const threshold = editor.locator('[name="threshold"]');
+    assert.equal(await medalKind.inputValue(), "event");
+    assert.equal(await threshold.isVisible(), false);
+    await medalKind.selectOption("bound");
+    assert.equal(await editor.locator("input[name=icon]:checked").inputValue(), "bound");
+    await medalKind.selectOption("event");
+    await medalName.fill("冬日祭");
+    await editor.getByLabel("勋章说明").fill('<img src="x" onerror="window.injected=true">');
+    await page.evaluate(() => { window.failMedalChange = true; });
+    await submitMedal.click();
+    await editor.locator("#medal-error").waitFor();
+    assert.equal(await medalName.inputValue(), "冬日祭");
+    await submitMedal.click();
+    const created = cards.filter({ hasText: "冬日祭" });
+    await created.waitFor();
+    assert.equal(await created.locator("img").count(), 1);
+    assert.equal(await page.evaluate(() => window.injected), undefined);
+    assert.deepEqual(await page.evaluate(() => window.medalAudit.at(-1)), {
+      action: "create", name: "冬日祭", description: '<img src="x" onerror="window.injected=true">',
+      icon: "event", kind: "event", threshold: 0, enabled: false,
+    });
+    const actionButton = name => created.getByRole("button", { name, exact: true });
+    await actionButton("修改").click();
+    await editor.getByLabel("勋章说明").fill("活动期间达成目标。");
+    await medalKind.selectOption("sync");
+    await threshold.fill("9.25");
+    assert.equal(await threshold.evaluate(input => input.checkValidity()), false);
+    await medalKind.selectOption("rating");
+    assert.equal(await threshold.evaluate(input => input.checkValidity()), true);
+    await editor.locator("input[name=icon][value=rating]").check();
+    await editor.getByRole("switch").check();
+    assert(await editor.evaluate(node => node.scrollWidth <= node.clientWidth));
+    await page.screenshot({ path: path.join(output, "medal-editor-mobile-dark.png") });
+    await submitMedal.click();
+    await created.getByText(/Rating ≥ 9.25/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.medalAudit.at(-1)), {
+      action: "update", id: "created", name: "冬日祭", description: "活动期间达成目标。",
+      icon: "rating", kind: "rating", threshold: 9.25, enabled: true,
+    });
+    await actionButton("发放").click();
+    await submitMedal.click();
+    await created.getByText("26 人持有").waitFor();
+    await actionButton("收回").click();
+    assert.match(await editor.innerText(), /全部 26 名持有者/);
+    await submitMedal.click();
+    await created.getByText("已暂停").waitFor();
+    await actionButton("删除").click();
+    await editor.getByRole("button", { name: "取消" }).click();
+    assert.equal(await created.count(), 1);
+    await actionButton("删除").click();
+    await submitMedal.click();
+    await created.waitFor({ state: "detached" });
+    assert.deepEqual(await page.evaluate(() => window.medalAudit.slice(3)), [
+      { action: "grant", id: "created" }, { action: "revoke", id: "created" }, { action: "delete", id: "created" },
+    ]);
+    await page.evaluate(() => { window.medalsOffline = true; });
+    await page.locator("#refresh").click();
+    await page.locator("#medals-notice.error").waitFor();
+    assert.equal(await page.locator("#new-medal").isEnabled(), false);
+    await page.evaluate(() => { window.medalsOffline = false; window.setTestTheme({ isDark: false }); });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.locator("#refresh").click();
+    await cards.first().waitFor();
+    await page.screenshot({ path: path.join(output, "medals.png"), fullPage: true });
+    await page.evaluate(() => window.setTestTheme({ isDark: true }));
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole("button", { name: "配置", exact: true }).click();
     const limit = page.getByRole("spinbutton", { name: "每条消息的查询次数上限" });
     const save = page.getByRole("button", { name: "保存配置", exact: true });
@@ -378,7 +521,7 @@ async function main() {
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     assert.equal(await planFrequency.inputValue(), "weekly");
     assert.deepEqual(errors, []);
-    console.log("PASS: account flows, query limit, auto-sync and leaderboard settings, mobile and dark theme.");
+    console.log("PASS: account flows, profiles, medals, query limit, auto-sync and leaderboard settings, mobile and dark theme.");
     console.log(`Screenshots: ${output}`);
   } finally { await browser.close(); await new Promise((resolve) => server.close(resolve)); }
 }

@@ -25,6 +25,7 @@ RTLink 是 AstrBot 的太鼓达人成绩插件。支持菌菌和 Sakura 账号�
 | --- | --- |
 | 同步并生成个人画像 | `/rtlink` |
 | 查看缓存可用时的个人画像 | `/rtlink profile` |
+| 查看自己的勋章和获得日期 | `/勋章` 或 `/rtlink 勋章`，可在末尾加页码 |
 | 查看七维能力、强弱项和表现证据 | `/rtlink rating` |
 | 查看 18 种配置在 7 个 BPM 档的评分、样本和历史 | `/rtlink progress` |
 | 查看本群 RT 进步榜 | `/rtlink 进步榜`（默认月榜）、`/rtlink 进步日榜`、`/rtlink 进步周榜`、`/rtlink 进步月榜` |
@@ -36,6 +37,14 @@ RTLink 是 AstrBot 的太鼓达人成绩插件。支持菌菌和 Sakura 账号�
 | 查看帮助 | `/rtlink help` 或 `/rtlink 帮助` |
 
 命令参数、中文子指令、歌曲别名审批、存储管理和公共谱面库安装重试均见 [完整指令](docs/commands.md)。
+
+## 勋章
+
+<img src="resource/medals/reference/gold-v3/bound.png" alt="初次连结，全金双鼓浮雕勋章" width="120">
+
+首次绑定菌菌或 Sakura 账号即可获得「初次连结」。已绑定的老用户会自动补领。每个 QQ 共用一本勋章册，切换来源、解绑和重新绑定都会保留已获勋章。
+
+在 **RTLink 账号管理 → 勋章管理** 设置 RT 目标、累计同步任务或活动勋章。在 **用户列表 → 个人档案** 查看玩家的 Rating 和勋章。详见[发放与收回规则](docs/account-management.md#勋章管理)和[勋章基准图](resource/medals/reference/README.md)。
 
 ## 可可子账号与 AI 查询
 

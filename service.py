@@ -395,6 +395,7 @@ class ScoreService:
         self.charts = charts or {}
         self.configuration_catalog = load_configuration_catalog(self.charts)
         self.db = score_db
+        self.medals = None  # 由多来源路由注入，共用一套用户勋章。
         self.alias_db = alias_db if alias_db is not None else score_db
         self.provider = provider
         self.provider_label = "Sakura" if provider == "sakura" else "菌菌"
@@ -599,6 +600,8 @@ class ScoreService:
                     },
                 })
                 await asyncio.to_thread(self.db.set_sync_state, qq, source, True)
+            if self.medals is not None:
+                await self.medals.after_sync(qq, None)
             return True, f"同步完成。{NO_RATED_SCORES_MESSAGE}", None
 
         if self.provider == "sakura":
@@ -690,6 +693,9 @@ class ScoreService:
                 self.db.kv_set, f"profile_values:{qq}:{source}", profile_rating_baseline(slim)
             )
             await asyncio.to_thread(self.db.set_sync_state, qq, source, True)
+
+        if self.medals is not None:
+            await self.medals.after_sync(qq, slim["profileRating"])
 
         # 空间告警检查（同步后触发）
         warning = await self.check_storage_warning()

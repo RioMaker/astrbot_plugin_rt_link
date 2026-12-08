@@ -21,7 +21,7 @@ from astrbot.api.star import Context, Star, StarTools, register
 # AstrBot 以包形式加载插件（如 data.plugins.<name>.main），此时需用相对导入；
 # 本地直接运行/测试 main.py 时（__package__ 为空），回退到同目录绝对导入。
 if __package__:
-    from . import query_gateway
+    from . import medal_art, query_gateway
     from .account_admin import register_admin_api
     from .account_identity import BOT_NAME, BindingChat, query_owner, sender_nickname
     from .api_client import KinokoClient
@@ -53,6 +53,7 @@ if __package__:
     from .source_service import MultiSourceService
     from .storage import ScoreDatabase, load_charts, load_dan_courses
 else:
+    import medal_art
     import query_gateway
     from account_admin import register_admin_api
     from account_identity import BOT_NAME, BindingChat, query_owner, sender_nickname
@@ -88,7 +89,7 @@ else:
 PLUGIN_NAME = "rt_link"
 PLUGIN_AUTHOR = "Rio"
 PLUGIN_DESC = "太鼓达人成绩查询、AI v2 Rating 与菌菌 / Sakura 账号管理"
-PLUGIN_VERSION = "v0.22.3"
+PLUGIN_VERSION = "v0.23.0"
 
 DEFAULT_AI_QUERY_LIMIT = 2
 REGISTERED_QUERY_TOOL = "query_rtlink_registered"
@@ -258,6 +259,10 @@ class RTLinkPlugin(Star):
         self._terminating = False
 
     async def initialize(self):
+        try:
+            await self.service.medals.backfill()
+        except Exception as error:  # noqa: BLE001 -- 补发失败不能阻止插件启动
+            logger.warning(f"rt_link：暂未补发绑定勋章（{type(error).__name__}）。")
         await self.leaderboards.apply_config(self.cfg)
         await self.apply_auto_sync_config()
 
@@ -309,8 +314,7 @@ class RTLinkPlugin(Star):
     # 命令入口
     #
     # AstrBot 的普通指令名不能包含空格；/rtlink score ... 中的 score
-    # 会被解析成根指令的第一个参数。所有子指令因此统一由这个合法的
-    # rtlink 根指令分发；裸 /rtlink 强制同步后生成个人画像。
+    # 会被解析成根指令的第一个参数。/勋章 另外注册为快捷入口。
     # ------------------------------------------------------------------
     @filter.command(COMMAND_NAME)
     async def rtlink(self, event: AstrMessageEvent, subcommand: str = ""):
@@ -355,6 +359,37 @@ class RTLinkPlugin(Star):
             replies = handler(event, args=args) if command.accepts_args else handler(event)
         async for result in replies:
             yield result
+
+    @filter.command("勋章")
+    async def medals_cmd(self, event: AstrMessageEvent, args: str = ""):
+        """查看自己的勋章册，可指定页码。"""
+        if args and not re.fullmatch(r"[1-9][0-9]{0,5}", args):
+            yield event.plain_result("用法：/勋章 [页码] 或 /rtlink 勋章 [页码]")
+            return
+        page = int(args or 1)
+        try:
+            items = await self.service.medals.owned(event.get_sender_id())
+        except Exception as error:  # noqa: BLE001 -- 不向群聊泄露存储异常
+            logger.warning(f"rt_link：勋章查询失败（{type(error).__name__}）。")
+            yield event.plain_result("勋章暂时无法加载，请稍后重试。")
+            return
+        if not items:
+            yield event.plain_result("你还没有获得勋章。发送 /rtlink help 查看绑定方法。")
+            return
+        start = (page - 1) * medal_art.PAGE_SIZE
+        if start >= len(items):
+            pages = (len(items) - 1) // medal_art.PAGE_SIZE + 1
+            yield event.plain_result(f"你的勋章册共 {pages} 页，请发送 /勋章 1 查看首页。")
+            return
+        try:
+            from astrbot.api.message_components import Image
+
+            png = await asyncio.to_thread(medal_art.medal_page, items, page)
+            result = event.chain_result([Image.fromBytes(png)])
+        except Exception as error:  # noqa: BLE001 -- 图像组件或字体不可用时回退文字
+            logger.warning(f"rt_link：勋章册转为文字显示（{type(error).__name__}）。")
+            result = event.plain_result(medal_art.medal_text(items, page))
+        yield result
 
     async def leaderboard_cmd(self, event: AstrMessageEvent, *, period=None, args=""):
         group = str(event.get_group_id() or "")

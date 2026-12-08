@@ -17,6 +17,7 @@ import sqlite3
 import threading
 import time
 import zlib
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -287,6 +288,12 @@ class ScoreDatabase:
             self._conn.executescript(_SCHEMA)
             self._ensure_score_columns()
             self._conn.commit()
+
+    @contextmanager
+    def transaction(self):
+        """共享表操作与成绩写入使用同一锁，异常时整体回滚。"""
+        with self._lock, self._conn:
+            yield self._conn
 
     def _ensure_score_columns(self) -> None:
         """为旧数据库补充当前成绩表的新字段，不破坏已有数据。"""

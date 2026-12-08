@@ -539,6 +539,8 @@ def test_dashboard_auth_no_store_and_unload(system):
             "/rt_link/admin/queries/history",
             "/rt_link/admin/queries/change",
             "/rt_link/admin/queries/run",
+            "/rt_link/admin/medals",
+            "/rt_link/admin/medals/change",
         ]
         users = routes[0][1]
         assert (await users())[2] == {"Cache-Control": "no-store"}
@@ -912,7 +914,7 @@ def test_plugin_wires_persistent_stores_and_routes_and_cleans_up(tmp_path, monke
         assert star.admin_api is not None
         await star.service.known_store.save({"user": {"kinoko": {"player_id": "123"}}})
         assert "known_accounts" in star._kv
-        assert len(context.registered_web_apis) == 10
+        assert len(context.registered_web_apis) == 12
         await star.terminate()
         assert not context.registered_web_apis
 

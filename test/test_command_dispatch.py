@@ -256,7 +256,8 @@ def test_library_is_public_and_only_admin_can_retry():
     assert retries == [True]
 
 
-def test_only_root_command_is_registered():
+def test_root_and_medal_shortcut_are_registered():
     source = (Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8")
-    assert source.count("@filter.command(") == 1
+    assert source.count("@filter.command(") == 2
+    assert '@filter.command("勋章")' in source
     assert "@filter.command(COMMAND_NAME)" in source
