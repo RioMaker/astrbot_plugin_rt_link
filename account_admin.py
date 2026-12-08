@@ -13,10 +13,10 @@ if __package__:
     from .leaderboards import (
         LEADERBOARD_ENABLED_DEFAULT,
         LEADERBOARD_PLAN_DEFAULTS,
-        default_progress_days,
+        PROGRESS_PERIODS,
+        default_progress_period,
         leaderboard_groups,
         normalize_leaderboard_plans,
-        valid_progress_days,
     )
     from .registered_queries import ACTIONS, EXAMPLES, PARAMETERS, QueryError
     from .service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
@@ -27,10 +27,10 @@ else:
     from leaderboards import (
         LEADERBOARD_ENABLED_DEFAULT,
         LEADERBOARD_PLAN_DEFAULTS,
-        default_progress_days,
+        PROGRESS_PERIODS,
+        default_progress_period,
         leaderboard_groups,
         normalize_leaderboard_plans,
-        valid_progress_days,
     )
     from registered_queries import ACTIONS, EXAMPLES, PARAMETERS, QueryError
     from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
@@ -442,7 +442,7 @@ class AdminAPI:
             "leaderboard_enabled": (
                 config.get("leaderboard_enabled", LEADERBOARD_ENABLED_DEFAULT) is True
             ),
-            "leaderboard_progress_days": default_progress_days(config),
+            "leaderboard_progress_period": default_progress_period(config),
             "leaderboard_schedules": [
                 {
                     key: plan.get(key, default)
@@ -464,7 +464,7 @@ class AdminAPI:
         update_leaderboard = data.keys() in (
             {"leaderboard_enabled"},
             {"leaderboard_enabled", "leaderboard_schedules"},
-            {"leaderboard_enabled", "leaderboard_progress_days", "leaderboard_schedules"},
+            {"leaderboard_enabled", "leaderboard_progress_period", "leaderboard_schedules"},
         )
         if update_schedule:
             if type(data["auto_sync_enabled"]) is not bool:
@@ -482,10 +482,11 @@ class AdminAPI:
         elif update_leaderboard:
             if type(data["leaderboard_enabled"]) is not bool:
                 raise AdminError("定时榜单开关须为布尔值。")
-            if "leaderboard_progress_days" in data and not valid_progress_days(
-                data["leaderboard_progress_days"]
+            if (
+                "leaderboard_progress_period" in data
+                and data["leaderboard_progress_period"] not in PROGRESS_PERIODS
             ):
-                raise AdminError("进步榜默认统计天数须为 1 到 365 的整数。")
+                raise AdminError("进步榜默认榜单须为日榜、周榜或月榜。")
             if "leaderboard_schedules" in data:
                 try:
                     data["leaderboard_schedules"] = normalize_leaderboard_plans(

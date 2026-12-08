@@ -591,7 +591,7 @@ class ScoreDatabase:
         return result
 
     def get_rating_progress_snapshots(self, owner, player_id, server, start, end):
-        """Read one baseline before the window plus the observations through its end."""
+        """Read the last baseline before start and observations in [start, end)."""
         with self._lock:
             rows = self._conn.execute(
                 """
@@ -602,7 +602,7 @@ class ScoreDatabase:
                     json_extract(payload_json, '$.catalogSchemaVersion') AS catalog_schema,
                     json_extract(payload_json, '$.scoreSource') AS score_source
                 FROM rating_snapshots
-                WHERE owner_id=? AND game_player_id=? AND server=? AND captured_at<=?
+                WHERE owner_id=? AND game_player_id=? AND server=? AND captured_at<?
                     AND json_valid(payload_json)
                     AND (captured_at>=? OR id=(
                         SELECT id FROM rating_snapshots
@@ -615,7 +615,7 @@ class ScoreDatabase:
                 (owner, player_id, server, end, start, owner, player_id, server, start),
             ).fetchall()
             snapshots = [dict(row) for row in rows]
-            if len(snapshots) == 1 and snapshots[0]["captured_at"] > start:
+            if len(snapshots) == 1 and snapshots[0]["captured_at"] >= start:
                 # Identical scores produce no new Rating point. Count only the
                 # selected feed: one sync can fetch both Kinoko and Hiroba.
                 point = snapshots[0]
@@ -623,7 +623,7 @@ class ScoreDatabase:
                     """
                     SELECT 1 FROM score_syncs
                     WHERE owner_id=? AND game_player_id=? AND server=? AND source=?
-                        AND fetched_at BETWEEN ? AND ? AND current_count>0
+                        AND fetched_at>=? AND fetched_at<? AND current_count>0
                     LIMIT 1 OFFSET 1
                     """,
                     (owner, player_id, server, point["score_source"], start, end),

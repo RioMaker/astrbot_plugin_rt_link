@@ -127,7 +127,9 @@ def _crown(image, name, x, y, size):
     image.paste(crown, (x - crown.width // 2, y - crown.height // 2), crown)
 
 
-def render_progress_leaderboard(entries, avatars, start, end, path, *, page=1, pages=1):
+def render_progress_leaderboard(
+    entries, avatars, start, end, path, *, period, as_of, page=1, pages=1
+):
     entries = entries[:LIMIT]
     ranked = [entry for entry in entries if entry.ranked]
     podium_entries = ranked[:3]
@@ -148,21 +150,25 @@ def render_progress_leaderboard(entries, avatars, start, end, path, *, page=1, p
     image = Image.new("RGB", (1120, height), "#080f36")
     with Image.open(BACKGROUND) as source:
         image.paste(source.crop((0, 0, 1120, table_y + 44)))
+        # The template's short date caption had rules on either side at y=109.
+        image.paste(source.crop((0, 103, 1120, 108)), (0, 108))
         if table_y != 538:
             image.paste(source.crop((0, 538, 1120, 582)), (0, table_y))
     draw = ImageDraw.Draw(image)
+    title = {"day": "进步日榜", "week": "进步周榜", "month": "进步月榜"}[period]
     draw.text(
         (560, 45),
-        "RT 进步榜",
+        f"RT {title}",
         font=_font(72, True),
         fill=INK,
         anchor="mm",
         stroke_width=2,
     )
-    date_format = "%m.%d" if start.year == end.year else "%Y.%m.%d"
-    days = (end - start).days
-    date_text = f"近 {days} 天 · {start:{date_format}}–{end:{date_format}}"
-    draw.text((560, 107), date_text, font=_font(28, True), fill=INK, anchor="mm")
+    historical = as_of >= end
+    rt_label = "期末 RT" if historical else "当前 RT"
+    status = "历史榜" if historical else f"截至 {as_of:%m.%d %H:%M}"
+    date_text = f"{start:%Y.%m.%d %H:%M} – {end:%Y.%m.%d %H:%M}   ·   {status}（北京时间）"
+    draw.text((560, 107), date_text, font=_font(25, True), fill=INK, anchor="mm")
 
     podium = (
         (561, 228, 178, 646, 151, 82, 343, 372, 403, 480, "crown-ap.png", "#fff2b9"),
@@ -260,7 +266,7 @@ def render_progress_leaderboard(entries, avatars, start, end, path, *, page=1, p
             (105, "排名"),
             (294, "玩家"),
             (552, "鼓众广场 ID"),
-            (787, "当前 RT"),
+            (787, rt_label),
             (978, "本期涨幅"),
         ):
             label(x, table_y + 22, title, 25)
@@ -276,7 +282,7 @@ def render_progress_leaderboard(entries, avatars, start, end, path, *, page=1, p
             draw.rounded_rectangle((58, y - 10, 64, y + 14), radius=3, fill="#bda9ff")
             label(82, y + 1, "新加入", 26, "#e1d7ff", "lm", 1)
             label(190, y + 1, f"{len(newcomers)} 人", 22, "#c1b8f9", "lm")
-            label(1042, y + 1, "首次同步，仅显示当前 RT", 22, "#cbd4f7", "rm")
+            label(1042, y + 1, f"首次同步，仅显示{rt_label}", 22, "#cbd4f7", "rm")
             y += 56
             for i, entry in enumerate(newcomers):
                 row(entry, y, i)

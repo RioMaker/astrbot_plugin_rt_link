@@ -34,9 +34,10 @@ if __package__:
         COMMAND_NAME,
         IMPROVE_SHORT_USAGE,
         LIBRARY_RETRY_USAGE,
+        PROGRESS_COMMANDS,
     )
     from .dan_query import match_rank, match_region, query_dan_courses_text
-    from .leaderboards import LeaderboardPublisher
+    from .leaderboards import LeaderboardPublisher, ProgressDateError
     from .query_drafts import DraftGenerator, TOOL_DESCRIPTION, TOOL_NAME, TOOL_PARAMETERS
     from .registered_queries import QueryError, QueryExecutor, QueryRegistry, render_group_result
     from .sakura_client import SakuraClient
@@ -65,9 +66,10 @@ else:
         COMMAND_NAME,
         IMPROVE_SHORT_USAGE,
         LIBRARY_RETRY_USAGE,
+        PROGRESS_COMMANDS,
     )
     from dan_query import match_rank, match_region, query_dan_courses_text
-    from leaderboards import LeaderboardPublisher
+    from leaderboards import LeaderboardPublisher, ProgressDateError
     from query_drafts import DraftGenerator, TOOL_DESCRIPTION, TOOL_NAME, TOOL_PARAMETERS
     from registered_queries import QueryError, QueryExecutor, QueryRegistry, render_group_result
     from sakura_client import SakuraClient
@@ -86,7 +88,7 @@ else:
 PLUGIN_NAME = "rt_link"
 PLUGIN_AUTHOR = "Rio"
 PLUGIN_DESC = "太鼓达人成绩查询、AI v2 Rating 与菌菌 / Sakura 账号管理"
-PLUGIN_VERSION = "v0.22.2"
+PLUGIN_VERSION = "v0.22.3"
 
 DEFAULT_AI_QUERY_LIMIT = 2
 REGISTERED_QUERY_TOOL = "query_rtlink_registered"
@@ -331,8 +333,10 @@ class RTLinkPlugin(Star):
 
     async def _dispatch_command(self, event: AstrMessageEvent, rest: str):
         name, args = self._split_command(rest)
-        if name == "rt" and self._keyword(args.strip()) == "进步榜":
-            name, args = "进步榜", ""
+        if name == "rt":
+            nested, remaining = self._split_command(args)
+            if nested == "进步榜":
+                name, args = nested, remaining
         command = COMMAND_BY_NAME.get(name)
         if command is None:
             if self._parse_improve_args(name) is not None:
@@ -345,11 +349,14 @@ class RTLinkPlugin(Star):
             yield event.plain_result(f"用法：{command.usage}")
             return
         handler = getattr(self, command.handler)
-        replies = handler(event, args=args) if command.accepts_args else handler(event)
+        if command.name in PROGRESS_COMMANDS:
+            replies = handler(event, period=PROGRESS_COMMANDS[command.name], args=args)
+        else:
+            replies = handler(event, args=args) if command.accepts_args else handler(event)
         async for result in replies:
             yield result
 
-    async def leaderboard_cmd(self, event: AstrMessageEvent):
+    async def leaderboard_cmd(self, event: AstrMessageEvent, *, period=None, args=""):
         group = str(event.get_group_id() or "")
         if event.is_private_chat() or event.get_platform_name() != "aiocqhttp" or not group:
             yield event.plain_result("请在要查看榜单的 QQ 群内发送 /rtlink 进步榜。")
@@ -357,8 +364,12 @@ class RTLinkPlugin(Star):
         try:
             from astrbot.api.message_components import Image
 
-            pages = await self.leaderboards.preview(self.cfg, event.get_platform_id(), group)
+            pages = await self.leaderboards.preview(
+                self.cfg, event.get_platform_id(), group, period, self._keyword(args)
+            )
             result = event.chain_result([Image.fromBytes(png) for png in pages])
+        except ProgressDateError as error:
+            result = event.plain_result(str(error))
         except Exception as error:  # noqa: BLE001 -- don't expose OneBot details in chat
             logger.warning(f"rt_link：进步榜生成失败（{type(error).__name__}）。")
             result = event.plain_result("进步榜生成失败，请检查机器人能否读取本群成员后重试。")

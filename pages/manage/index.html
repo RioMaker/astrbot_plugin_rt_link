@@ -82,9 +82,11 @@
             <input id="leaderboard-enabled" type="checkbox" role="switch" disabled aria-describedby="leaderboard-settings-help">启用定时榜单
           </label>
           <p id="leaderboard-settings-help" class="muted">关闭后暂停定时发送。随时可在目标群发送 <code>/rtlink 进步榜</code> 测试。</p>
-          <label>进步榜默认统计天数
-            <input id="leaderboard-progress-days" type="number" min="1" max="365" step="1" required disabled aria-describedby="progress-days-help">
-            <small id="progress-days-help">可填 1–365 天，用于未配置计划的群内查询和新建计划。已有计划的天数可单独修改。</small>
+          <label>进步榜默认榜单
+            <select id="leaderboard-progress-period" required disabled aria-describedby="progress-period-help">
+              <option value="month">月榜</option><option value="week">周榜</option><option value="day">日榜</option>
+            </select>
+            <small id="progress-period-help">用于 /rtlink 进步榜 和新建计划。月榜从本月 1 日、周榜从本周一、日榜从今天的北京时间 00:00 起累计。已有计划可单独设置。</small>
           </label>
           <p id="groups-notice" class="muted settings-status" role="status" hidden></p>
           <div id="leaderboard-plans" class="leaderboard-plans"></div>
@@ -111,8 +113,10 @@
                   <option value="cn">国服</option><option value="jp">日服</option><option value="custom">自定义</option>
                 </select>
               </label>
-              <label>统计最近多少天
-                <input name="days" type="number" min="1" max="365" step="1" value="7" required>
+              <label>发送榜单
+                <select name="period" required>
+                  <option value="month">月榜</option><option value="week">周榜</option><option value="day">日榜</option>
+                </select>
               </label>
               <label>发送频率
                 <select name="frequency" required>

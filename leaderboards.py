@@ -27,13 +27,14 @@ RENDERERS = {"progress": render_progress_leaderboard}
 GROUP_ID = r"[1-9][0-9]{0,18}"
 MAX_AVATAR_BYTES = 256 * 1024
 LEADERBOARD_ENABLED_DEFAULT = True
-DEFAULT_PROGRESS_DAYS = 7
+PROGRESS_PERIODS = ("day", "week", "month")
+DEFAULT_PROGRESS_PERIOD = "month"
 LEADERBOARD_PLAN_DEFAULTS = {
     "__template_key": "progress",
     "enabled": False,
     "target": "",
     "server": "cn",
-    "days": DEFAULT_PROGRESS_DAYS,
+    "period": DEFAULT_PROGRESS_PERIOD,
     "frequency": "weekly",
     "time": "20:00",
     "weekday": "周一",
@@ -41,13 +42,77 @@ LEADERBOARD_PLAN_DEFAULTS = {
 }
 
 
-def valid_progress_days(days):
-    return type(days) is int and 1 <= days <= 365
+def default_progress_period(config):
+    period = config.get("leaderboard_progress_period")
+    return period if period in PROGRESS_PERIODS else DEFAULT_PROGRESS_PERIOD
 
 
-def default_progress_days(config):
-    days = config.get("leaderboard_progress_days")
-    return days if valid_progress_days(days) else DEFAULT_PROGRESS_DAYS
+def progress_window(period, at):
+    """Beijing calendar boundaries [start, end). Year is for internal summaries only."""
+    midnight = at.astimezone(BEIJING).replace(hour=0, minute=0, second=0, microsecond=0)
+    if period == "day":
+        return midnight, midnight + timedelta(days=1)
+    if period == "week":
+        start = midnight - timedelta(days=midnight.weekday())
+        return start, start + timedelta(days=7)
+    if period == "month":
+        start = midnight.replace(day=1)
+        return start, (start + timedelta(days=31)).replace(day=1)
+    if period == "year":
+        start = midnight.replace(month=1, day=1)
+        return start, start.replace(year=start.year + 1)
+    raise ValueError("无效的统计周期。")
+
+
+class ProgressDateError(ValueError):
+    """A date error safe to show in group chat."""
+
+
+def progress_query_window(period, text, now):
+    """Resolve a calendar date, using Beijing's current date for omitted parts."""
+    now = now.astimezone(BEIJING)
+    text = text.strip()
+    if not text:
+        return progress_window(period, now)
+
+    year, month, day = now.year, now.month, 1 if period == "month" else now.day
+    try:
+        chinese = re.fullmatch(
+            r"(?:(\d{4})年)?(?:(\d{1,2})月)?(?:(\d{1,2})[日号])?", text
+        )
+        if chinese:
+            y, m, d = chinese.groups()
+            year, month, day = int(y or year), int(m or month), int(d or day)
+        else:
+            if re.fullmatch(r"\d{6}(?:\d{2})?", text):
+                text = "-".join(filter(None, (text[:4], text[4:6], text[6:])))
+            text = re.sub(r"[./]|\s+", "-", text)
+            full = re.fullmatch(r"(\d{4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?", text)
+            short = re.fullmatch(r"(\d{1,2})-(\d{1,2})", text)
+            if full:
+                y, m, d = full.groups()
+                year, month, day = int(y), int(m or month), int(d or day)
+            elif short:
+                month, day = map(int, short.groups())
+            elif re.fullmatch(r"\d{1,2}", text):
+                if period == "month":
+                    month = int(text)
+                else:
+                    day = int(text)
+            else:
+                raise ValueError
+        if year < 2:
+            raise ValueError
+        target = now.replace(year=year, month=month, day=day)
+        start, end = progress_window(period, target)
+    except (ValueError, OverflowError) as error:
+        raise ProgressDateError(
+            "日期无效。用法：/rtlink 进步日榜 2026-12-05、进步周榜 2026-12-05"
+            " 或进步月榜 2026-11。省略日期查看当前榜单。"
+        ) from error
+    if start > now:
+        raise ProgressDateError("该统计周期尚未开始，请选择当前或过去的日期。")
+    return start, end
 
 
 @dataclass(frozen=True)
@@ -56,7 +121,7 @@ class LeaderboardSchedule:
     platform_id: str
     group_id: str
     server: str
-    days: int
+    period: str
     clock: SyncSchedule
 
     @property
@@ -79,9 +144,9 @@ class LeaderboardSchedule:
         if not match and (target or not allow_empty_target):
             raise ValueError("请填写有效的 QQ 群号。")
         platform_id, group_id = match.groups("") if match else ("", "")
-        days = config["days"]
-        if not valid_progress_days(days):
-            raise ValueError("统计天数须为 1 到 365 的整数。")
+        period = config["period"]
+        if period not in PROGRESS_PERIODS:
+            raise ValueError("请选择进步日榜、周榜或月榜。")
         server = config["server"]
         if server not in ("cn", "jp", "custom"):
             raise ValueError("请选择菌菌账号所在的服务器。")
@@ -96,7 +161,7 @@ class LeaderboardSchedule:
             )
         except ValueError as error:
             raise ValueError(str(error).replace("自动同步", "榜单发送")) from error
-        return cls(template, platform_id, group_id, server, days, clock)
+        return cls(template, platform_id, group_id, server, period, clock)
 
 
 def plan_schedules(plan, *, allow_empty_target=False):
@@ -160,13 +225,15 @@ class ProgressEntry:
         return self.gain is not None and self.gain > 0
 
 
-def _progress(rows, start_at):
+def _progress(rows, start_at, *, historical):
     if not rows:
         return None
     first = last = rows[-1]
-    if last["algorithm"] != RATING_ALGORITHM_VERSION:
+    # A completed period may predate the current algorithm. Still require a
+    # continuous comparable segment below, never a gain across versions.
+    if not last["algorithm"] or (not historical and last["algorithm"] != RATING_ALGORITHM_VERSION):
         return None
-    if last["captured_at"] <= start_at:
+    if last["captured_at"] < start_at:
         rows = [last]  # The baseline is also the latest known value.
     # Walk back through a continuous stretch on the same algorithm, catalog and feed.
     # Older rows lack score_source and are still usable within the same version.
@@ -179,7 +246,7 @@ def _progress(rows, start_at):
             break
         source = source or row["score_source"]
         first = row
-        if row["captured_at"] <= start_at:
+        if row["captured_at"] < start_at:
             break
     before, after = first["rating"], last["rating"]
     if not all(
@@ -192,13 +259,13 @@ def _progress(rows, start_at):
         # A feed or version change is not a first sync.
         if len(rows) > 1:
             return None
-        if last["captured_at"] > start_at and not last.get("repeated_sync"):
+        if last["captured_at"] >= start_at and not last.get("repeated_sync"):
             return None, after
         # No change since the baseline, including deduplicated syncs.
     return (before, after) if round(after - before, 2) >= 0 else None
 
 
-def _rank_progress(db, bindings, members, server, start, end, default_server):
+def _rank_progress(db, bindings, members, server, start, end, default_server, *, historical=False):
     start_at, end_at = (
         value.astimezone(timezone.utc).isoformat(timespec="seconds")
         for value in (start, end)
@@ -214,7 +281,7 @@ def _rank_progress(db, bindings, members, server, start, end, default_server):
         snapshots = db.get_rating_progress_snapshots(
             owner, player_id, server, start_at, end_at
         )
-        period = _progress(snapshots, start_at)
+        period = _progress(snapshots, start_at, historical=historical)
         if period:
             rows.append(ProgressEntry(owner, player_id, nickname or player_id, *period))
     rows.sort(
@@ -456,10 +523,14 @@ class LeaderboardPublisher:
                     f"rt_link：定时榜单发送失败（{schedule.origin}，{type(error).__name__}）。"
                 )
 
-    async def preview(self, config, platform, group):
+    async def preview(self, config, platform, group, period=None, date_text=""):
         """Render for the requesting group, even when the timer is paused."""
         if not re.fullmatch(GROUP_ID, group):
             raise ValueError("无法识别当前群号。")
+        if period is None:
+            period = default_progress_period(config)
+        if period not in PROGRESS_PERIODS:
+            raise ValueError("请选择进步日榜、周榜或月榜。")
         schedule = None
         plans = config.get("leaderboard_schedules")
         for item in plans if isinstance(plans, list) else ():
@@ -480,14 +551,14 @@ class LeaderboardPublisher:
                 if schedule is None:
                     schedule = candidate
         if schedule is None:
-            schedule = LeaderboardSchedule.from_config(
-                {"target": group, "days": default_progress_days(config)}
-            )
-        schedule = replace(schedule, platform_id=platform)
-        return await self._render(schedule, datetime.now(BEIJING))
+            schedule = LeaderboardSchedule.from_config({"target": group})
+        schedule = replace(schedule, platform_id=platform, period=period)
+        return await self._render(schedule, datetime.now(BEIJING), date_text=date_text)
 
-    async def _render(self, schedule, end, folder=None):
-        start = end - timedelta(days=schedule.days)
+    async def _render(self, schedule, at, folder=None, *, date_text=""):
+        start, end = progress_query_window(schedule.period, date_text, at)
+        # Snapshots use second precision. Include the query second, never next midnight.
+        cutoff = min(end, at.replace(microsecond=0) + timedelta(seconds=1))
         members = await _group_members(self.context, schedule)
         bindings = await self.service.store.load()
         entries = await asyncio.to_thread(
@@ -497,8 +568,9 @@ class LeaderboardPublisher:
             members,
             schedule.server,
             start,
-            end,
+            cutoff,
             self.service.default_server,
+            historical=at >= end,
         )
         if folder is not None and self._stop.is_set():
             return []
@@ -519,17 +591,19 @@ class LeaderboardPublisher:
                 start,
                 end,
                 output,
+                period=schedule.period,
+                as_of=at,
                 page=index + 1,
                 pages=pages,
             )
             images.append(output.getvalue() if folder is None else output)
         return images
 
-    async def _publish(self, schedule, end):
+    async def _publish(self, schedule, scheduled_at):
         from astrbot.api.event import MessageChain
 
         with TemporaryDirectory(prefix="leaderboard-", dir=self.data_dir) as folder:
-            paths = await self._render(schedule, end, folder)
+            paths = await self._render(schedule, scheduled_at, folder)
             if paths and not self._stop.is_set():
                 chain = MessageChain()
                 for path in paths:

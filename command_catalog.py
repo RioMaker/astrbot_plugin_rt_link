@@ -6,6 +6,7 @@ COMMAND_NAME = "rtlink"
 BIND_SAKURA_USAGE = "/rtlink bind sakura <token>"
 IMPROVE_SHORT_USAGE = "/rtlink <评价> [难度]"
 LIBRARY_RETRY_USAGE = "/rtlink library retry"
+PROGRESS_COMMANDS = {"进步日榜": "day", "进步周榜": "week", "进步月榜": "month"}
 
 
 @dataclass(frozen=True)
@@ -31,7 +32,14 @@ COMMANDS = (
     Command("profile", "profile_cmd", "/rtlink profile", "使用有效缓存查看个人画像、BEST 20 和提升建议"),
     Command("rating", "rating_cmd", "/rtlink rating", "查看 Rating、七维能力、强弱项和冷门配置"),
     Command("progress", "progress_cmd", "/rtlink progress", "查看配置评分、理论满分、样本和历史"),
-    Command("进步榜", "leaderboard_cmd", "/rtlink 进步榜", "查看本群 RT 进步榜", ("rt进步榜",)),
+    Command("进步榜", "leaderboard_cmd", "/rtlink 进步榜 [日期]", "查看本群默认 RT 进步榜",
+            ("rt进步榜",), accepts_args=True),
+    Command("进步日榜", "leaderboard_cmd", "/rtlink 进步日榜 [年-月-日]",
+            "查看指定日期的进步，默认今天", accepts_args=True),
+    Command("进步周榜", "leaderboard_cmd", "/rtlink 进步周榜 [年-月-日]",
+            "查看指定日期所在周的进步，默认本周", accepts_args=True),
+    Command("进步月榜", "leaderboard_cmd", "/rtlink 进步月榜 [年-月]",
+            "查看指定月份的进步，默认本月", accepts_args=True),
     Command("weakness", "weakness_cmd", "/rtlink weakness", "查看节奏型弱项及练习建议"),
     Command("improve", "improve_cmd", "/rtlink improve [评价] [难度]",
             "按分区查看升评价的判定和连打路线", ("提升",), accepts_args=True),

@@ -24,7 +24,7 @@ const syncTime = $("auto-sync-time");
 const syncWeekday = $("auto-sync-weekday");
 const syncMonthDay = $("auto-sync-month-day");
 const saveSyncSettings = $("save-sync-settings");
-const progressDays = $("leaderboard-progress-days");
+const progressPeriod = $("leaderboard-progress-period");
 const leaderboardEnabled = $("leaderboard-enabled");
 const saveLeaderboardSettings = $("save-leaderboard-settings");
 const leaderboardPlans = $("leaderboard-plans");
@@ -423,7 +423,7 @@ function readLeaderboardPlans() {
       enabled: elements.enabled.checked,
       target: planTargets(plan).join(" "),
       server: elements.server.value,
-      days: elements.days.valueAsNumber,
+      period: elements.period.value,
       frequency: elements.frequency.value,
       time: elements.time.value,
       weekday: elements.weekday.value || "周一",
@@ -440,7 +440,7 @@ function updateSettingsControls() {
   $("sync-month-day-field").hidden = !monthly;
   syncWeekday.disabled = disabled || !weekly;
   syncMonthDay.disabled = disabled || !monthly;
-  for (const field of [settingsLimit, saveSettings, syncEnabled, syncFrequency, syncTime, saveSyncSettings, leaderboardEnabled, progressDays, saveLeaderboardSettings, addLeaderboardPlan]) {
+  for (const field of [settingsLimit, saveSettings, syncEnabled, syncFrequency, syncTime, saveSyncSettings, leaderboardEnabled, progressPeriod, saveLeaderboardSettings, addLeaderboardPlan]) {
     field.disabled = disabled;
   }
   $("leaderboard-empty").hidden = !state.settingsReady || leaderboardPlans.childElementCount > 0;
@@ -485,7 +485,7 @@ async function syncSettings(section) {
     },
     leaderboard: {
       leaderboard_enabled: leaderboardEnabled.checked,
-      leaderboard_progress_days: progressDays.valueAsNumber,
+      leaderboard_progress_period: progressPeriod.value,
       leaderboard_schedules: readLeaderboardPlans(),
     },
   }[section];
@@ -505,7 +505,7 @@ async function syncSettings(section) {
       syncMonthDay.value = result.auto_sync_month_day;
     }
     if (!section || section === "leaderboard") {
-      progressDays.value = result.leaderboard_progress_days;
+      progressPeriod.value = result.leaderboard_progress_period;
       leaderboardEnabled.checked = result.leaderboard_enabled === true;
       leaderboardPlans.replaceChildren();
       result.leaderboard_schedules.forEach(appendLeaderboardPlan);
@@ -560,8 +560,8 @@ $("leaderboard-settings-form").onsubmit = (event) => {
   void syncSettings("leaderboard");
 };
 addLeaderboardPlan.onclick = () => {
-  if (!progressDays.reportValidity()) return;
-  const plan = appendLeaderboardPlan({ days: progressDays.valueAsNumber });
+  if (!progressPeriod.reportValidity()) return;
+  const plan = appendLeaderboardPlan({ period: progressPeriod.value });
   updateSettingsControls();
   plan.elements.search.focus();
 };

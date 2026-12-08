@@ -615,7 +615,7 @@ def test_dashboard_query_limit_reads_saves_and_applies_current_config(system):
             {
                 key: 2,
                 "leaderboard_enabled": True,
-                "leaderboard_progress_days": 7,
+                "leaderboard_progress_period": "month",
                 "leaderboard_schedules": [],
                 **AUTO_SYNC_DEFAULTS,
             },
@@ -707,7 +707,7 @@ def test_dashboard_auto_sync_saves_and_replaces_running_schedule(system):
             assert (await read())[0] == {
                 "ai_query_limit_per_message": 4,
                 "leaderboard_enabled": True,
-                "leaderboard_progress_days": 7,
+                "leaderboard_progress_period": "month",
                 "leaderboard_schedules": [],
                 **disabled,
             }
@@ -803,7 +803,8 @@ def test_dashboard_leaderboard_plan_updates_refresh_running_schedule(system, tmp
                 [plan | {"target": f"{target} other:GroupMessage:123456789"}],
                 [plan | {"target": "", "enabled": True}],
                 [plan | {"target": 123456789}],
-                [plan | {"days": 366}],
+                [plan | {"period": "year"}],
+                [plan | {"period": 30}],
                 [plan | {"time": "24:00"}],
                 [plan | {"frequency": "monthly", "month_day": 0}],
             ):
@@ -815,7 +816,7 @@ def test_dashboard_leaderboard_plan_updates_refresh_running_schedule(system, tmp
                 "frequency": "monthly",
                 "month_day": 31,
                 "time": " 21:15 ",
-                "days": 30,
+                "period": "week",
             }
             draft = {"enabled": False, "frequency": "daily"}
             config.fail = True
@@ -826,7 +827,7 @@ def test_dashboard_leaderboard_plan_updates_refresh_running_schedule(system, tmp
             assert status == 200 and first.done()
             second = publisher._task
             (active,) = publisher._schedules
-            assert active.origin == target and active.days == 30
+            assert active.origin == target and active.period == "week"
             assert active.clock.month_day == 31 and active.clock.at.strftime("%H:%M") == "21:15"
             assert response[key] == [
                 defaults | changed | {"target": target, "time": "21:15"},
@@ -839,26 +840,26 @@ def test_dashboard_leaderboard_plan_updates_refresh_running_schedule(system, tmp
             assert config.saved[key] == response[key][:1]
             assert (await post([plan | {"target": " 123456789 "}]))[1] == 200
             assert config.saved[key][0]["target"] == "123456789"
-            multi = plan | {"target": f"  {target}  777  888 777 ", "days": 28}
+            multi = plan | {"target": f"  {target}  777  888 777 ", "period": "day"}
             assert (await post([multi]))[1] == 200
             assert (await read())[0][key][0]["target"] == f"{target} 777 888"
-            assert [(s.origin, s.days) for s in publisher._schedules] == [
-                (target, 28), ("777", 28), ("888", 28)
+            assert [(s.origin, s.period) for s in publisher._schedules] == [
+                (target, "day"), ("777", "day"), ("888", "day")
             ]
             assert (await post([plan]))[1] == 200
             assert [s.origin for s in publisher._schedules] == [target]
             assert (await post([]))[1] == 200
             assert config.saved[key] == [] and publisher._task is None
             data = {key: [], "leaderboard_enabled": False}
-            for days in (0, 366, True, 1.5, "7"):
-                web.request.raw = json.dumps(data | {"leaderboard_progress_days": days}).encode()
+            for period in (None, 30, True, [], "year", "7"):
+                web.request.raw = json.dumps(data | {"leaderboard_progress_period": period}).encode()
                 assert (await save())[1] == 400
-                assert "leaderboard_progress_days" not in config
-            for days in (1, 365):
-                data["leaderboard_progress_days"] = days
+                assert "leaderboard_progress_period" not in config
+            for period in ("day", "week", "month"):
+                data["leaderboard_progress_period"] = period
                 web.request.raw = json.dumps(data).encode()
                 assert (await save())[:2] == (data, 200)
-                assert (await read())[0]["leaderboard_progress_days"] == days
+                assert (await read())[0]["leaderboard_progress_period"] == period
         finally:
             await publisher.close()
 

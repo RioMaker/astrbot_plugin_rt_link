@@ -61,11 +61,13 @@
     "hint": "总开关关闭时暂停所有榜单计划。开启后执行已启用的计划。",
     "default": true
   },
-  "leaderboard_progress_days": {
-    "description": "进步榜默认统计天数",
-    "type": "int",
-    "hint": "1–365。用于未配置计划的群内查询和账号管理页新建的计划。已有计划使用各自的统计天数。",
-    "default": 7
+  "leaderboard_progress_period": {
+    "description": "进步榜默认榜单",
+    "type": "string",
+    "options": ["month", "week", "day"],
+    "labels": ["月榜", "周榜", "日榜"],
+    "hint": "/rtlink 进步榜 使用此设置。按北京时间从本月 1 日、本周一或今天 00:00 累计至查询时。",
+    "default": "month"
   },
   "leaderboard_schedules": {
     "description": "定时发送榜单",
@@ -95,11 +97,13 @@
             "labels": ["国服", "日服", "自定义"],
             "default": "cn"
           },
-          "days": {
-            "description": "统计最近多少天",
-            "type": "int",
-            "hint": "1–365。统计天数与发送频率可以独立设置。",
-            "default": 7
+          "period": {
+            "description": "发送榜单",
+            "type": "string",
+            "options": ["month", "week", "day"],
+            "labels": ["月榜", "周榜", "日榜"],
+            "hint": "统计当前自然周期内的进步，发送频率单独设置。",
+            "default": "month"
           },
           "frequency": {
             "description": "发送频率",

@@ -45,7 +45,7 @@ async function main() {
         auto_sync_weekday: "周一",
         auto_sync_month_day: 1,
         leaderboard_enabled: true,
-        leaderboard_progress_days: 7,
+        leaderboard_progress_period: "month",
         leaderboard_schedules: [],
       };
       window.audit = []; window.failNext = false;
@@ -110,13 +110,13 @@ async function main() {
       function assertSettingsBody(data) {
         const keys = Object.keys(data).sort().join();
         if (keys === "ai_query_limit_per_message" && Number.isInteger(data.ai_query_limit_per_message)) return;
-        if (keys === "leaderboard_enabled,leaderboard_progress_days,leaderboard_schedules" &&
-            Number.isInteger(data.leaderboard_progress_days) &&
+        if (keys === "leaderboard_enabled,leaderboard_progress_period,leaderboard_schedules" &&
+            ["day", "week", "month"].includes(data.leaderboard_progress_period) &&
             typeof data.leaderboard_enabled === "boolean" &&
             Array.isArray(data.leaderboard_schedules) &&
             data.leaderboard_schedules.every((plan) => plan.__template_key === "progress" &&
               typeof plan.enabled === "boolean" &&
-              Number.isInteger(plan.days) && Number.isInteger(plan.month_day))) return;
+              ["day", "week", "month"].includes(plan.period) && Number.isInteger(plan.month_day))) return;
         if (keys === "auto_sync_enabled,auto_sync_frequency,auto_sync_month_day,auto_sync_time,auto_sync_weekday" &&
             typeof data.auto_sync_enabled === "boolean" && /^\d\d:\d\d$/.test(data.auto_sync_time) &&
             Number.isInteger(data.auto_sync_month_day) && data.auto_sync_weekday.startsWith("周")) return;
@@ -278,14 +278,13 @@ async function main() {
     const saveLeaderboard = page.getByRole("button", { name: "保存榜单设置" });
     const addPlan = page.getByRole("button", { name: "添加发送计划" });
     assert.equal(await leaderboard.isChecked(), true);
-    const defaultDays = page.locator("#leaderboard-progress-days");
-    assert.equal(await defaultDays.inputValue(), "7");
-    await defaultDays.fill("366");
-    assert.equal(await defaultDays.evaluate((input) => input.checkValidity()), false);
-    await defaultDays.fill("21");
+    const defaultPeriod = page.locator("#leaderboard-progress-period");
+    assert.equal(await defaultPeriod.inputValue(), "month");
+    assert.deepEqual(await defaultPeriod.locator("option").allTextContents(), ["月榜", "周榜", "日榜"]);
+    await defaultPeriod.selectOption("week");
     await addPlan.click();
     const firstPlan = page.getByRole("group", { name: "发送计划 1" });
-    assert.equal(await firstPlan.getByLabel("统计最近多少天").inputValue(), "21");
+    assert.equal(await firstPlan.getByLabel("发送榜单").inputValue(), "week");
     const target = firstPlan.locator('[name="target"]');
     const planFrequency = firstPlan.getByLabel("发送频率");
     const planWeekday = firstPlan.getByLabel("每周发送日");
@@ -315,7 +314,7 @@ async function main() {
     assert.equal(await target.inputValue(), "");
     assert.equal(await target.evaluate((input) => input.checkValidity()), true);
     await firstPlan.getByLabel("菌菌服务器").selectOption("jp");
-    await firstPlan.getByLabel("统计最近多少天").fill("14");
+    await firstPlan.getByLabel("发送榜单").selectOption("day");
     assert.equal(await planWeekday.isVisible(), true);
     await planWeekday.selectOption("周五");
     await planFrequency.selectOption("monthly");
@@ -349,7 +348,7 @@ async function main() {
     await page.getByRole("button", { name: "刷新配置", exact: true }).click();
     await page.waitForFunction(() => !document.getElementById("refresh").disabled);
     assert.equal(await leaderboard.isChecked(), false);
-    assert.equal(await defaultDays.inputValue(), "21");
+    assert.equal(await defaultPeriod.inputValue(), "week");
     assert.equal(await limit.inputValue(), "0");
     assert.equal(await monthDay.inputValue(), "31");
     assert.equal(await practice.isChecked(), true);
@@ -360,7 +359,7 @@ async function main() {
     assert.equal(await secondPlan.locator(".group-list :checked").count(), 2);
     assert.equal(await page.evaluate(() => Boolean(window.injected)), false);
     assert.equal(await firstPlan.getByLabel("菌菌服务器").inputValue(), "jp");
-    assert.equal(await firstPlan.getByLabel("统计最近多少天").inputValue(), "14");
+    assert.equal(await firstPlan.getByLabel("发送榜单").inputValue(), "day");
     assert.equal(await firstPlan.getByLabel("发送时间（北京时间）").inputValue(), "21:35");
     assert.equal(await planFrequency.inputValue(), "monthly");
     assert.equal(await planDay.inputValue(), "31");
