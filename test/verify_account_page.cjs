@@ -157,6 +157,7 @@ async function main() {
             Array.isArray(data.leaderboard_schedules) &&
             data.leaderboard_schedules.every((plan) => plan.__template_key === "progress" &&
               typeof plan.enabled === "boolean" &&
+              ["previous", "current"].includes(plan.period_mode) &&
               ["day", "week", "month"].includes(plan.period) && Number.isInteger(plan.month_day))) return;
         if (keys === "auto_sync_enabled,auto_sync_frequency,auto_sync_month_day,auto_sync_time,auto_sync_weekday" &&
             typeof data.auto_sync_enabled === "boolean" && /^\d\d:\d\d$/.test(data.auto_sync_time) &&
@@ -428,6 +429,14 @@ async function main() {
     await addPlan.click();
     const firstPlan = page.getByRole("group", { name: "发送计划 1" });
     assert.equal(await firstPlan.getByLabel("发送榜单").inputValue(), "week");
+    const periodMode = firstPlan.getByLabel("统计时段");
+    const modeLabels = () => periodMode.locator("option").allTextContents();
+    assert.deepEqual(await modeLabels(), ["上周", "本周"]);
+    assert.equal(await periodMode.inputValue(), "previous");
+    await periodMode.selectOption("current");
+    await firstPlan.getByLabel("发送榜单").selectOption("month");
+    assert.deepEqual(await modeLabels(), ["上月", "本月"]);
+    assert.equal(await periodMode.inputValue(), "current");
     const target = firstPlan.locator('[name="target"]');
     const planFrequency = firstPlan.getByLabel("发送频率");
     const planWeekday = firstPlan.getByLabel("每周发送日");
@@ -458,6 +467,7 @@ async function main() {
     assert.equal(await target.evaluate((input) => input.checkValidity()), true);
     await firstPlan.getByLabel("菌菌服务器").selectOption("jp");
     await firstPlan.getByLabel("发送榜单").selectOption("day");
+    assert.deepEqual(await modeLabels(), ["昨天", "今天"]);
     assert.equal(await planWeekday.isVisible(), true);
     await planWeekday.selectOption("周五");
     await planFrequency.selectOption("monthly");
@@ -503,6 +513,10 @@ async function main() {
     assert.equal(await page.evaluate(() => Boolean(window.injected)), false);
     assert.equal(await firstPlan.getByLabel("菌菌服务器").inputValue(), "jp");
     assert.equal(await firstPlan.getByLabel("发送榜单").inputValue(), "day");
+    assert.deepEqual(await modeLabels(), ["昨天", "今天"]);
+    assert.equal(await periodMode.inputValue(), "current");
+    assert.equal(await secondPlan.getByLabel("统计时段").inputValue(), "previous");
+    assert.equal(await secondPlan.getByLabel("统计时段").locator("option:checked").textContent(), "上周");
     assert.equal(await firstPlan.getByLabel("发送时间（北京时间）").inputValue(), "21:35");
     assert.equal(await planFrequency.inputValue(), "monthly");
     assert.equal(await planDay.inputValue(), "31");

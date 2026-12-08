@@ -119,7 +119,8 @@ def test_historical_board_uses_only_snapshots_before_next_midnight(tmp_path, mon
             _snapshot(db, "111", "123", at, rt)
         # The old board remains readable after the live algorithm changes.
         monkeypatch.setattr(boards, "RATING_ALGORITHM_VERSION", "next")
-        (png,) = asyncio.run(publisher._render(plan, END, date_text="2026-11-10"))
+        window = boards.progress_query_window("month", "2026-11-10", END)
+        (png,) = asyncio.run(publisher._render(plan, END, window))
         assert png.startswith(b"\x89PNG")
     finally:
         db.close()
@@ -372,7 +373,7 @@ def test_unranked_pages_have_no_podium_and_survive_avatar_failures(tmp_path, mon
     schedule = boards.LeaderboardSchedule.from_config({"target": TARGET})
 
     async def run():
-        preview = await publisher._render(schedule, END)
+        preview = await publisher._render(schedule, END, boards.progress_window("month", END))
         assert len(preview) == 2
         assert labels.count("RT 进步月榜") == 2
         assert any("2026.12.01 00:00 – 2027.01.01 00:00" in label for label in labels)
@@ -386,7 +387,7 @@ def test_unranked_pages_have_no_podium_and_survive_avatar_failures(tmp_path, mon
         await publisher._publish(schedule, END)
         assert delivered == preview
         labels.clear()
-        await publisher._render(schedule, END, date_text="11")
+        await publisher._render(schedule, END, boards.progress_query_window("month", "11", END))
         assert "期末 RT" in labels and "当前 RT" not in labels
         assert any("历史榜" in label and "2026.12.01 00:00" in label for label in labels)
         assert not any("截至" in label for label in labels)
@@ -395,14 +396,36 @@ def test_unranked_pages_have_no_podium_and_survive_avatar_failures(tmp_path, mon
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(("period", "when", "start", "end"), [
+    ("day", "2026-12-31T16:00:00+00:00", "2026-12-31", "2027-01-01"),
+    ("week", "2026-12-07T20:00:00+08:00", "2026-11-30", "2026-12-07"),
+    ("week", "2027-01-08T12:30:00+08:00", "2026-12-28", "2027-01-04"),
+    ("month", "2024-03-31T14:00:00+08:00", "2024-02-01", "2024-03-01"),
+    ("month", "2027-01-01T00:00:00+08:00", "2026-12-01", "2027-01-01"),
+])
+def test_scheduled_period_follows_board_not_frequency(period, when, start, end):
+    at = datetime.fromisoformat(when)
+    config = {"target": TARGET, "frequency": "daily", "period": period}
+    current = boards.LeaderboardSchedule.from_config(config)
+    previous = boards.LeaderboardSchedule.from_config(config | {"period_mode": "previous"})
+    assert current.period_mode == "current"
+    assert current.send_window(at) == boards.progress_window(period, at)
+    assert previous.send_window(at) == tuple(
+        datetime.fromisoformat(date).replace(tzinfo=BEIJING) for date in (start, end)
+    )
+
+
 @pytest.mark.parametrize("target", [TARGET, "123456789"])
-def test_configured_schedule_sends_png_and_cleans_up(tmp_path, monkeypatch, target):
+@pytest.mark.parametrize("mode", ["current", "previous"])
+def test_configured_schedule_sends_png_and_cleans_up(tmp_path, monkeypatch, target, mode):
     schema = json.loads(
         (Path(main.__file__).parent / "_conf_schema.json").read_text(encoding="utf-8")
     )
     fields = schema["leaderboard_schedules"]["templates"]["progress"]["items"]
     template = {key: value["default"] for key, value in fields.items()}
+    assert template["period_mode"] == "current"
     plan = {**template, "__template_key": "progress", "enabled": True, "target": target}
+    plan.update(period="week", period_mode=mode)
     assert boards.LeaderboardSchedule.from_config(plan).origin == target
 
     class MessageChain:
@@ -439,7 +462,7 @@ def test_configured_schedule_sends_png_and_cleans_up(tmp_path, monkeypatch, targ
             assert [(entry.nickname, entry.player_id) for entry in entries] == [
                 ("群内玩家", "00001234")
             ]
-            assert entries[0].gain == 1
+            assert entries[0].gain == (2 if mode == "previous" else 1)
             return {}
 
         adapter = SimpleNamespace(
@@ -482,7 +505,10 @@ def test_configured_schedule_sends_png_and_cleans_up(tmp_path, monkeypatch, targ
                     }
                 }
             )
-            _snapshot(plugin.db, "12345", "00001234", START, 7.5)
+            monday = END.replace(hour=0)
+            _snapshot(plugin.db, "12345", "00001234", monday - timedelta(days=8), 5.5)
+            _snapshot(plugin.db, "12345", "00001234", monday - timedelta(seconds=1), 7.5)
+            _snapshot(plugin.db, "12345", "00001234", monday, 8)
             _snapshot(plugin.db, "12345", "00001234", END, 8.5)
             _snapshot(plugin.db, "12345", "00001234", CUTOFF, 9.5)
             await plugin.initialize()
@@ -586,7 +612,8 @@ def test_group_command_renders_only_here_even_when_paused(tmp_path, monkeypatch)
             "leaderboard_enabled": False,
             "leaderboard_schedules": [
                 {"target": "other:GroupMessage:123456789", "days": 2, "enabled": True},
-                {"target": "111 123456789", "period": "day", "server": "jp", "enabled": True},
+                {"target": "111 123456789", "period": "day", "period_mode": "previous",
+                 "server": "jp", "enabled": True},
             ],
         }
         plugin = main.RTLinkPlugin(context, config)

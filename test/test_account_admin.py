@@ -807,6 +807,8 @@ def test_dashboard_leaderboard_plan_updates_refresh_running_schedule(system, tmp
                 [plan | {"target": 123456789}],
                 [plan | {"period": "year"}],
                 [plan | {"period": 30}],
+                [plan | {"period_mode": "next"}],
+                [plan | {"period_mode": True}],
                 [plan | {"time": "24:00"}],
                 [plan | {"frequency": "monthly", "month_day": 0}],
             ):
@@ -819,6 +821,7 @@ def test_dashboard_leaderboard_plan_updates_refresh_running_schedule(system, tmp
                 "month_day": 31,
                 "time": " 21:15 ",
                 "period": "week",
+                "period_mode": "previous",
             }
             draft = {"enabled": False, "frequency": "daily"}
             config.fail = True
@@ -830,12 +833,18 @@ def test_dashboard_leaderboard_plan_updates_refresh_running_schedule(system, tmp
             second = publisher._task
             (active,) = publisher._schedules
             assert active.origin == target and active.period == "week"
+            assert active.period_mode == "previous"
             assert active.clock.month_day == 31 and active.clock.at.strftime("%H:%M") == "21:15"
             assert response[key] == [
                 defaults | changed | {"target": target, "time": "21:15"},
                 LEADERBOARD_PLAN_DEFAULTS | draft,
             ]
             assert (await read())[0][key] == config.saved[key] == response[key]
+
+            current = changed | {"period_mode": "current"}
+            assert (await post([current, draft]))[1] == 200
+            assert second.done() and next(iter(publisher._schedules)).period_mode == "current"
+            second = publisher._task
 
             assert (await post([changed], enabled=False))[1] == 200
             assert second.done() and publisher._task is None

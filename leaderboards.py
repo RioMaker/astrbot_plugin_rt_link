@@ -35,6 +35,7 @@ LEADERBOARD_PLAN_DEFAULTS = {
     "target": "",
     "server": "cn",
     "period": DEFAULT_PROGRESS_PERIOD,
+    "period_mode": "current",  # Preserve the behavior of existing plans.
     "frequency": "weekly",
     "time": "20:00",
     "weekday": "周一",
@@ -122,7 +123,14 @@ class LeaderboardSchedule:
     group_id: str
     server: str
     period: str
+    period_mode: str
     clock: SyncSchedule
+
+    def send_window(self, scheduled_at):
+        start, end = progress_window(self.period, scheduled_at)
+        if self.period_mode == "previous":
+            return progress_window(self.period, start - timedelta(days=1))
+        return start, end
 
     @property
     def origin(self):
@@ -147,6 +155,9 @@ class LeaderboardSchedule:
         period = config["period"]
         if period not in PROGRESS_PERIODS:
             raise ValueError("请选择进步日榜、周榜或月榜。")
+        period_mode = config["period_mode"]
+        if period_mode not in ("current", "previous"):
+            raise ValueError("请选择本期或上期。")
         server = config["server"]
         if server not in ("cn", "jp", "custom"):
             raise ValueError("请选择菌菌账号所在的服务器。")
@@ -161,7 +172,7 @@ class LeaderboardSchedule:
             )
         except ValueError as error:
             raise ValueError(str(error).replace("自动同步", "榜单发送")) from error
-        return cls(template, platform_id, group_id, server, period, clock)
+        return cls(template, platform_id, group_id, server, period, period_mode, clock)
 
 
 def plan_schedules(plan, *, allow_empty_target=False):
@@ -553,10 +564,11 @@ class LeaderboardPublisher:
         if schedule is None:
             schedule = LeaderboardSchedule.from_config({"target": group})
         schedule = replace(schedule, platform_id=platform, period=period)
-        return await self._render(schedule, datetime.now(BEIJING), date_text=date_text)
+        now = datetime.now(BEIJING)
+        return await self._render(schedule, now, progress_query_window(period, date_text, now))
 
-    async def _render(self, schedule, at, folder=None, *, date_text=""):
-        start, end = progress_query_window(schedule.period, date_text, at)
+    async def _render(self, schedule, at, window, folder=None):
+        start, end = window
         # Snapshots use second precision. Include the query second, never next midnight.
         cutoff = min(end, at.replace(microsecond=0) + timedelta(seconds=1))
         members = await _group_members(self.context, schedule)
@@ -603,7 +615,9 @@ class LeaderboardPublisher:
         from astrbot.api.event import MessageChain
 
         with TemporaryDirectory(prefix="leaderboard-", dir=self.data_dir) as folder:
-            paths = await self._render(schedule, scheduled_at, folder)
+            paths = await self._render(
+                schedule, scheduled_at, schedule.send_window(scheduled_at), folder
+            )
             if paths and not self._stop.is_set():
                 chain = MessageChain()
                 for path in paths:

@@ -598,6 +598,7 @@ function readLeaderboardPlans() {
       target: planTargets(plan).join(" "),
       server: elements.server.value,
       period: elements.period.value,
+      period_mode: elements.period_mode.value,
       frequency: elements.frequency.value,
       time: elements.time.value,
       weekday: elements.weekday.value || "周一",
@@ -622,6 +623,11 @@ function updateSettingsControls() {
     const fields = plan.elements;
     const weekly = fields.frequency.value === "weekly";
     const monthly = fields.frequency.value === "monthly";
+    const labels = {
+      day: ["昨天", "今天"], week: ["上周", "本周"], month: ["上月", "本月"],
+    }[fields.period.value] || ["上期", "本期"];
+    fields.period_mode.options[0].textContent = labels[0];
+    fields.period_mode.options[1].textContent = labels[1];
     plan.firstElementChild.textContent = `发送计划 ${index + 1}`;
     plan.disabled = disabled;
     updateGroupPicker(plan);
@@ -741,7 +747,7 @@ addLeaderboardPlan.onclick = () => {
   plan.elements.search.focus();
 };
 leaderboardPlans.onchange = event => {
-  if (["enabled", "frequency"].includes(event.target.name)) updateSettingsControls();
+  if (["enabled", "period", "frequency"].includes(event.target.name)) updateSettingsControls();
 };
 leaderboardPlans.onclick = (event) => {
   const remove = event.target.closest("[data-remove-plan]");

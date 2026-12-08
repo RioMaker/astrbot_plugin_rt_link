@@ -102,8 +102,16 @@
             "type": "string",
             "options": ["month", "week", "day"],
             "labels": ["月榜", "周榜", "日榜"],
-            "hint": "统计当前自然周期内的进步，发送频率单独设置。",
+            "hint": "榜单类型与发送频率可以分别设置。",
             "default": "month"
+          },
+          "period_mode": {
+            "description": "统计时段",
+            "type": "string",
+            "options": ["previous", "current"],
+            "labels": ["上期（昨天、上周、上月）", "本期（今天、本周、本月）"],
+            "hint": "上期统计完整自然周期，本期累计到计划发送时刻。按北京时间 00:00 划分，周一为每周起点。仅影响此计划。",
+            "default": "current"
           },
           "frequency": {
             "description": "发送频率",
