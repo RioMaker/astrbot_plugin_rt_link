@@ -146,20 +146,28 @@ class ProgressEntry:
     owner: str
     player_id: str
     nickname: str
-    start: Decimal
+    start: Decimal | None
     end: Decimal
 
     @property
     def gain(self):
-        return self.end - self.start
+        if self.start is None:
+            return None
+        return round(self.end - self.start, 2) or Decimal(0)
+
+    @property
+    def ranked(self):
+        return self.gain is not None and self.gain > 0
 
 
 def _progress(rows, start_at):
-    if not rows or rows[-1]["captured_at"] <= start_at:
+    if not rows:
         return None
     first = last = rows[-1]
     if last["algorithm"] != RATING_ALGORITHM_VERSION:
         return None
+    if last["captured_at"] <= start_at:
+        rows = [last]  # The baseline is also the latest known value.
     # Walk back through a continuous stretch on the same algorithm, catalog and feed.
     # Older rows lack score_source and are still usable within the same version.
     source = last["score_source"]
@@ -174,13 +182,20 @@ def _progress(rows, start_at):
         if row["captured_at"] <= start_at:
             break
     before, after = first["rating"], last["rating"]
-    if first is last or not all(
+    if not all(
         type(value) in (int, float) and 0 <= value <= MAX_PLAYER_RATING
         for value in (before, after)
     ):
         return None
     before, after = Decimal(str(before)), Decimal(str(after))
-    return (before, after) if round(after - before, 2) > 0 else None
+    if first is last:
+        # A feed or version change is not a first sync.
+        if len(rows) > 1:
+            return None
+        if last["captured_at"] > start_at and not last.get("repeated_sync"):
+            return None, after
+        # No change since the baseline, including deduplicated syncs.
+    return (before, after) if round(after - before, 2) >= 0 else None
 
 
 def _rank_progress(db, bindings, members, server, start, end, default_server):
@@ -202,11 +217,17 @@ def _rank_progress(db, bindings, members, server, start, end, default_server):
         period = _progress(snapshots, start_at)
         if period:
             rows.append(ProgressEntry(owner, player_id, nickname or player_id, *period))
-    rows.sort(key=lambda entry: (-entry.gain, -entry.end, entry.player_id, entry.owner))
+    rows.sort(
+        key=lambda entry: (
+            entry.gain is None, -(entry.gain or 0), -entry.end, entry.player_id, entry.owner
+        )
+    )
     by_player = {}
     for entry in rows:
         by_player.setdefault(entry.player_id, entry)
-    return list(by_player.values())[:LIMIT]
+    ranked = [entry for entry in by_player.values() if entry.ranked]
+    unranked = [entry for entry in by_player.values() if not entry.ranked]
+    return ranked[:LIMIT] + unranked
 
 
 def _onebot_adapters(context):
@@ -317,7 +338,7 @@ async def _avatar_bytes(session, owner):
                 if len(data) > MAX_AVATAR_BYTES:
                     return None
             return bytes(data)
-    except (aiohttp.ClientError, asyncio.TimeoutError):
+    except (aiohttp.ClientError, OSError, asyncio.TimeoutError):
         return None
 
 
@@ -329,9 +350,14 @@ async def _load_avatars(entries):
         timeout=aiohttp.ClientTimeout(total=8),
     ) as session:
         avatars = await asyncio.gather(
-            *(_avatar_bytes(session, entry.owner) for entry in entries)
+            *(_avatar_bytes(session, entry.owner) for entry in entries),
+            return_exceptions=True,
         )
-    return {entry.owner: image for entry, image in zip(entries, avatars) if image}
+    return {
+        entry.owner: image
+        for entry, image in zip(entries, avatars)
+        if isinstance(image, bytes) and image
+    }
 
 
 class LeaderboardPublisher:
@@ -458,11 +484,9 @@ class LeaderboardPublisher:
                 {"target": group, "days": default_progress_days(config)}
             )
         schedule = replace(schedule, platform_id=platform)
-        with BytesIO() as image:
-            await self._render(schedule, datetime.now(BEIJING), image, scheduled=False)
-            return image.getvalue()
+        return await self._render(schedule, datetime.now(BEIJING))
 
-    async def _render(self, schedule, end, output, *, scheduled):
+    async def _render(self, schedule, end, folder=None):
         start = end - timedelta(days=schedule.days)
         members = await _group_members(self.context, schedule)
         bindings = await self.service.store.load()
@@ -476,26 +500,42 @@ class LeaderboardPublisher:
             end,
             self.service.default_server,
         )
-        if scheduled and self._stop.is_set():
-            return
+        if folder is not None and self._stop.is_set():
+            return []
         avatars = await _load_avatars(entries)
-        if scheduled and self._stop.is_set():
-            return
-        await asyncio.to_thread(
-            RENDERERS[schedule.template], entries, avatars, start, end, output
-        )
+        pages = max(1, (len(entries) + LIMIT - 1) // LIMIT)
+        images = []
+        for index in range(pages):
+            if folder is not None and self._stop.is_set():
+                return []
+            offset = index * LIMIT
+            output = (
+                BytesIO() if folder is None else Path(folder) / f"rt-progress-{index}.png"
+            )
+            await asyncio.to_thread(
+                RENDERERS[schedule.template],
+                entries[offset : offset + LIMIT],
+                avatars,
+                start,
+                end,
+                output,
+                page=index + 1,
+                pages=pages,
+            )
+            images.append(output.getvalue() if folder is None else output)
+        return images
 
     async def _publish(self, schedule, end):
         from astrbot.api.event import MessageChain
 
         with TemporaryDirectory(prefix="leaderboard-", dir=self.data_dir) as folder:
-            path = Path(folder) / "rt-progress.png"
-            await self._render(schedule, end, path, scheduled=True)
-            if not self._stop.is_set():
+            paths = await self._render(schedule, end, folder)
+            if paths and not self._stop.is_set():
+                chain = MessageChain()
+                for path in paths:
+                    chain = chain.file_image(str(path))
                 sent = await asyncio.wait_for(
-                    self.context.send_message(
-                        schedule.origin, MessageChain().file_image(str(path))
-                    ),
+                    self.context.send_message(schedule.origin, chain),
                     timeout=30,
                 )
                 if not sent:

@@ -614,7 +614,21 @@ class ScoreDatabase:
                 """,
                 (owner, player_id, server, end, start, owner, player_id, server, start),
             ).fetchall()
-        return [dict(row) for row in rows]
+            snapshots = [dict(row) for row in rows]
+            if len(snapshots) == 1 and snapshots[0]["captured_at"] > start:
+                # Identical scores produce no new Rating point. Count only the
+                # selected feed: one sync can fetch both Kinoko and Hiroba.
+                point = snapshots[0]
+                point["repeated_sync"] = self._conn.execute(
+                    """
+                    SELECT 1 FROM score_syncs
+                    WHERE owner_id=? AND game_player_id=? AND server=? AND source=?
+                        AND fetched_at BETWEEN ? AND ? AND current_count>0
+                    LIMIT 1 OFFSET 1
+                    """,
+                    (owner, player_id, server, point["score_source"], start, end),
+                ).fetchone() is not None
+        return snapshots
 
     def add_configuration_snapshot(self, owner_id, payload, captured_at=None) -> bool:
         """Append only if scoring inputs changed since the last compatible sync."""

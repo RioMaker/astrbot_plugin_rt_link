@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import mock_astrbot as mock
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 mock.install()
@@ -19,7 +19,7 @@ mock.install()
 import leaderboards as boards
 import main
 from auto_sync import BEIJING, SyncSchedule
-from leaderboard_image import BACKGROUND, render_progress_leaderboard
+from leaderboard_image import _drum_face, _portrait, render_progress_leaderboard
 from rating import RATING_ALGORITHM_VERSION
 from storage import ScoreDatabase
 
@@ -101,6 +101,86 @@ def test_rank_uses_window_identity_and_comparable_snapshots(tmp_path):
         db.close()
 
 
+def test_zero_gain_and_newcomers_do_not_take_ranks(tmp_path):
+    db = ScoreDatabase(tmp_path / "scores.db")
+    members, bindings = {}, {}
+
+    def player(owner, points, player_id=None):
+        members[owner] = owner
+        bindings[owner] = {"player_id": player_id or owner, "server": "cn"}
+        for when, rating in points:
+            _snapshot(db, owner, player_id or owner, when, rating, feed="kinoko")
+
+    try:
+        for i in range(21):
+            player(str(100 + i), [(START, 7), (END, 8)])
+        player("201", [(START, 9), (END, 9)])
+        player("202", [(END, 10)])
+        player("203", [(START - timedelta(days=2), 6)])
+        player("204", [(START - timedelta(days=1), 5), (START, 7)])
+        player("205", [(START, 8), (END, 7)])
+        player("206", [(END, 12)], player_id="201")
+        player("207", [(START, 7), (END, 7.001)])
+        player("208", [])
+        player("209", [(END, 99)])
+        rows = boards._rank_progress(db, bindings, members, "cn", START, END, "cn")
+        assert len(rows) == 25
+        assert all(entry.ranked for entry in rows[:20])
+        assert {entry.owner for entry in rows[20:-1]} == {"201", "203", "204", "207"}
+        assert all(not entry.ranked and entry.gain == 0 for entry in rows[20:-1])
+        assert rows[-1].owner == "202" and rows[-1].gain is None
+        assert rows[-1].end == 10 and not rows[-1].ranked
+    finally:
+        db.close()
+
+
+def test_duplicate_sync_is_zero_only_for_same_identity_and_feed(tmp_path):
+    db = ScoreDatabase(tmp_path / "scores.db")
+    first = START + timedelta(days=1)
+
+    def sync(when, source="kinoko", player="123", server="cn"):
+        db.replace_scores(
+            "111", source, [{"id": 1, "level": 4}],
+            when.astimezone(timezone.utc).isoformat(timespec="seconds"),
+            player, server,
+        )
+
+    def current():
+        (entry,) = boards._rank_progress(
+            db, {"111": {"player_id": "123"}}, {"111": "玩家"}, "cn", START, END, "cn"
+        )
+        return entry
+
+    try:
+        _snapshot(db, "111", "123", first, 8.32, feed="kinoko")
+        sync(first)
+        sync(first, "hiroba")
+        sync(END, player="456")
+        sync(END, server="jp")
+        sync(END + timedelta(seconds=1))
+        assert current().gain is None
+        sync(END)
+        assert current().gain == 0
+        assert len(db.get_rating_snapshots("111")) == 1
+    finally:
+        db.close()
+
+
+def test_missing_or_unreadable_portraits_use_stable_random_drums():
+    missing = _portrait(None, "123", 36).tobytes()
+    assert _portrait(b"broken", "123", 36).tobytes() == missing
+    for size in [(32, 32), (2001, 2000)]:
+        data = BytesIO()
+        Image.new("RGBA", size).save(data, "PNG")
+        assert _portrait(data.getvalue(), "123", 36).tobytes() == missing
+    designs = {
+        _drum_face(i).resize((36, 36), Image.Resampling.LANCZOS).tobytes()
+        for i in range(14)
+    }
+    selected = {_portrait(None, str(i), 36).tobytes() for i in range(40)}
+    assert missing in designs and selected <= designs and len(selected) > 1
+
+
 def test_template_is_4_by_5_and_crops_avatars_as_circles(tmp_path):
     portrait = BytesIO()
     Image.new("RGB", (90, 40), "#f02845").save(portrait, "PNG")
@@ -112,11 +192,75 @@ def test_template_is_4_by_5_and_crops_avatars_as_circles(tmp_path):
     ]
     path = tmp_path / "full.png"
     render_progress_leaderboard(entries, {"4": portrait.getvalue()}, START, END, path)
-    with Image.open(path) as result, Image.open(BACKGROUND) as background:
+    with Image.open(path) as result:
         assert result.format == "PNG"
         assert result.size == (1120, 1400)
-        assert result.getpixel((242, 610)) == (240, 40, 69)
-        assert result.getpixel((225, 593)) == background.getpixel((225, 593))
+        assert result.getpixel((207, 608)) == (240, 40, 69)
+        assert result.getpixel((190, 591)) == result.getpixel((172, 591))
+
+
+def test_unranked_pages_have_no_podium_and_survive_avatar_failures(tmp_path, monkeypatch):
+    entries = [
+        boards.ProgressEntry(str(i), str(10000 + i), f"鼓手{i}", Decimal(8), Decimal(8))
+        for i in range(20)
+    ]
+    entries.append(boards.ProgressEntry("21", "10021", "新人", None, Decimal("7.19")))
+    labels = []
+    original = ImageDraw.ImageDraw.text
+
+    def record(self, xy, text, *args, **kwargs):
+        labels.append(text)
+        return original(self, xy, text, *args, **kwargs)
+
+    async def avatar(session, owner):
+        if owner == "0":
+            raise OSError("offline")
+        return b"not an image"
+
+    async def members(context, schedule):
+        return {}
+
+    async def load():
+        return {}
+
+    class Chain:
+        def __init__(self):
+            self.paths = []
+
+        def file_image(self, path):
+            self.paths.append(Path(path))
+            return self
+
+    delivered = []
+
+    async def send(origin, chain):
+        assert origin == TARGET and len(chain.paths) == 2
+        delivered.extend(path.read_bytes() for path in chain.paths)
+        return True
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", record)
+    monkeypatch.setattr(boards, "_group_members", members)
+    monkeypatch.setattr(boards, "_rank_progress", lambda *args: entries)
+    monkeypatch.setattr(boards, "_avatar_bytes", avatar)
+    monkeypatch.setattr(sys.modules["astrbot.api.event"], "MessageChain", Chain, raising=False)
+    service = SimpleNamespace(store=SimpleNamespace(load=load), db=None, default_server="cn")
+    publisher = boards.LeaderboardPublisher(SimpleNamespace(send_message=send), service, tmp_path, None)
+    schedule = boards.LeaderboardSchedule.from_config({"target": TARGET})
+
+    async def run():
+        preview = await publisher._render(schedule, END)
+        assert len(preview) == 2
+        assert labels.count("+0.00") == 20
+        assert labels.count("—") == 22
+        assert not {"1", "2", "3", "04"}.intersection(labels)
+        assert "新加入" in labels and "7.19" in labels
+        assert any("1 / 2" in label for label in labels)
+        assert any("2 / 2" in label for label in labels)
+        await publisher._publish(schedule, END)
+        assert delivered == preview
+        assert not list(tmp_path.glob("leaderboard-*"))
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("target", [TARGET, "123456789"])

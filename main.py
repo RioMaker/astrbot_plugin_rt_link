@@ -357,8 +357,8 @@ class RTLinkPlugin(Star):
         try:
             from astrbot.api.message_components import Image
 
-            png = await self.leaderboards.preview(self.cfg, event.get_platform_id(), group)
-            result = event.chain_result([Image.fromBytes(png)])
+            pages = await self.leaderboards.preview(self.cfg, event.get_platform_id(), group)
+            result = event.chain_result([Image.fromBytes(png) for png in pages])
         except Exception as error:  # noqa: BLE001 -- don't expose OneBot details in chat
             logger.warning(f"rt_link：进步榜生成失败（{type(error).__name__}）。")
             result = event.plain_result("进步榜生成失败，请检查机器人能否读取本群成员后重试。")
