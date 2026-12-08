@@ -291,12 +291,17 @@ def test_group_command_renders_only_here_even_when_paused(tmp_path, monkeypatch)
             assert "群内" in (await command("进步榜", ""))[0]
             assert "用法" in (await command("进步榜 88888"))[0]
             assert not calls
-            for name, group in (("进步榜", "123456789"), ("RT 进步榜", "98765"), ("RT进步榜", "98765")):
+            for name, group, days in (
+                ("进步榜", "123456789", 21),
+                ("RT 进步榜", "98765", 21),
+                ("RT进步榜", "98765", 0),
+            ):
+                config["leaderboard_progress_days"] = days
                 (png,) = await command(name, group)
                 with Image.open(BytesIO(png)) as image:
                     assert image.format == "PNG" and image.size == (1120, 626)
                 assert calls[-1] == ("get_group_member_list", {"group_id": int(group)})
-            assert ranked == [("jp", 14), ("cn", 7), ("cn", 7)]
+            assert ranked == [("jp", 14), ("cn", 21), ("cn", 7)]
             assert plugin.leaderboards._task is None
             assert not list(tmp_path.glob("leaderboard-*"))
         finally:

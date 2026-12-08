@@ -13,6 +13,7 @@
 .sync-settings-form button{justify-self:start}
 .settings-status{overflow-wrap:anywhere}
 .settings-status.error{color:var(--danger)}
+#leaderboard-progress-days{max-width:172px}
 .leaderboard-plans{display:grid;gap:16px}
 .leaderboard-plan{min-inline-size:0;margin:0;padding:12px 16px 16px;border:1px solid var(--line);border-radius:10px}
 .leaderboard-plan legend{color:var(--ink);font-size:14px;font-weight:650;padding:0 6px}

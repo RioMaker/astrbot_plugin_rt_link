@@ -61,6 +61,12 @@
     "hint": "总开关关闭时暂停所有榜单计划。开启后执行已启用的计划。",
     "default": true
   },
+  "leaderboard_progress_days": {
+    "description": "进步榜默认统计天数",
+    "type": "int",
+    "hint": "1–365。用于未配置计划的群内查询和账号管理页新建的计划。已有计划使用各自的统计天数。",
+    "default": 7
+  },
   "leaderboard_schedules": {
     "description": "定时发送榜单",
     "type": "template_list",

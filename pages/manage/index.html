@@ -82,6 +82,10 @@
             <input id="leaderboard-enabled" type="checkbox" role="switch" disabled aria-describedby="leaderboard-settings-help">启用定时榜单
           </label>
           <p id="leaderboard-settings-help" class="muted">关闭后暂停定时发送。随时可在目标群发送 <code>/rtlink 进步榜</code> 测试。</p>
+          <label>进步榜默认统计天数
+            <input id="leaderboard-progress-days" type="number" min="1" max="365" step="1" required disabled aria-describedby="progress-days-help">
+            <small id="progress-days-help">可填 1–365 天，用于未配置计划的群内查询和新建计划。已有计划的天数可单独修改。</small>
+          </label>
           <p id="groups-notice" class="muted settings-status" role="status" hidden></p>
           <div id="leaderboard-plans" class="leaderboard-plans"></div>
           <p id="leaderboard-empty" class="muted" hidden>还没有发送计划。</p>

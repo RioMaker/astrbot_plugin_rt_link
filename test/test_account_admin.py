@@ -612,7 +612,13 @@ def test_dashboard_query_limit_reads_saves_and_applies_current_config(system):
         api, web, routes = make_web_api(router, config)
         read, save = routes[3][1], routes[4][1]
         assert await read() == (
-            {key: 2, "leaderboard_enabled": True, "leaderboard_schedules": [], **AUTO_SYNC_DEFAULTS},
+            {
+                key: 2,
+                "leaderboard_enabled": True,
+                "leaderboard_progress_days": 7,
+                "leaderboard_schedules": [],
+                **AUTO_SYNC_DEFAULTS,
+            },
             200,
             {"Cache-Control": "no-store"},
         )
@@ -701,6 +707,7 @@ def test_dashboard_auto_sync_saves_and_replaces_running_schedule(system):
             assert (await read())[0] == {
                 "ai_query_limit_per_message": 4,
                 "leaderboard_enabled": True,
+                "leaderboard_progress_days": 7,
                 "leaderboard_schedules": [],
                 **disabled,
             }
@@ -832,6 +839,16 @@ def test_dashboard_leaderboard_plan_updates_refresh_running_schedule(system, tmp
             assert config.saved[key][0]["target"] == "123456789"
             assert (await post([]))[1] == 200
             assert config.saved[key] == [] and publisher._task is None
+            data = {key: [], "leaderboard_enabled": False}
+            for days in (0, 366, True, 1.5, "7"):
+                web.request.raw = json.dumps(data | {"leaderboard_progress_days": days}).encode()
+                assert (await save())[1] == 400
+                assert "leaderboard_progress_days" not in config
+            for days in (1, 365):
+                data["leaderboard_progress_days"] = days
+                web.request.raw = json.dumps(data).encode()
+                assert (await save())[:2] == (data, 200)
+                assert (await read())[0]["leaderboard_progress_days"] == days
         finally:
             await publisher.close()
 

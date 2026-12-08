@@ -24,6 +24,7 @@ const syncTime = $("auto-sync-time");
 const syncWeekday = $("auto-sync-weekday");
 const syncMonthDay = $("auto-sync-month-day");
 const saveSyncSettings = $("save-sync-settings");
+const progressDays = $("leaderboard-progress-days");
 const leaderboardEnabled = $("leaderboard-enabled");
 const saveLeaderboardSettings = $("save-leaderboard-settings");
 const leaderboardPlans = $("leaderboard-plans");
@@ -339,7 +340,7 @@ function updateSettingsControls() {
   $("sync-month-day-field").hidden = !monthly;
   syncWeekday.disabled = disabled || !weekly;
   syncMonthDay.disabled = disabled || !monthly;
-  for (const field of [settingsLimit, saveSettings, syncEnabled, syncFrequency, syncTime, saveSyncSettings, leaderboardEnabled, saveLeaderboardSettings, addLeaderboardPlan]) {
+  for (const field of [settingsLimit, saveSettings, syncEnabled, syncFrequency, syncTime, saveSyncSettings, leaderboardEnabled, progressDays, saveLeaderboardSettings, addLeaderboardPlan]) {
     field.disabled = disabled;
   }
   $("leaderboard-empty").hidden = !state.settingsReady || leaderboardPlans.childElementCount > 0;
@@ -384,6 +385,7 @@ async function syncSettings(section) {
     },
     leaderboard: {
       leaderboard_enabled: leaderboardEnabled.checked,
+      leaderboard_progress_days: progressDays.valueAsNumber,
       leaderboard_schedules: readLeaderboardPlans(),
     },
   }[section];
@@ -403,6 +405,7 @@ async function syncSettings(section) {
       syncMonthDay.value = result.auto_sync_month_day;
     }
     if (!section || section === "leaderboard") {
+      progressDays.value = result.leaderboard_progress_days;
       leaderboardEnabled.checked = result.leaderboard_enabled === true;
       leaderboardPlans.replaceChildren();
       result.leaderboard_schedules.forEach(appendLeaderboardPlan);
@@ -457,7 +460,8 @@ $("leaderboard-settings-form").onsubmit = (event) => {
   void syncSettings("leaderboard");
 };
 addLeaderboardPlan.onclick = () => {
-  const plan = appendLeaderboardPlan();
+  if (!progressDays.reportValidity()) return;
+  const plan = appendLeaderboardPlan({ days: progressDays.valueAsNumber });
   updateSettingsControls();
   plan.elements.target.focus();
 };

@@ -27,17 +27,27 @@ RENDERERS = {"progress": render_progress_leaderboard}
 GROUP_ID = r"[1-9][0-9]{0,18}"
 MAX_AVATAR_BYTES = 256 * 1024
 LEADERBOARD_ENABLED_DEFAULT = True
+DEFAULT_PROGRESS_DAYS = 7
 LEADERBOARD_PLAN_DEFAULTS = {
     "__template_key": "progress",
     "enabled": False,
     "target": "",
     "server": "cn",
-    "days": 7,
+    "days": DEFAULT_PROGRESS_DAYS,
     "frequency": "weekly",
     "time": "20:00",
     "weekday": "周一",
     "month_day": 1,
 }
+
+
+def valid_progress_days(days):
+    return type(days) is int and 1 <= days <= 365
+
+
+def default_progress_days(config):
+    days = config.get("leaderboard_progress_days")
+    return days if valid_progress_days(days) else DEFAULT_PROGRESS_DAYS
 
 
 @dataclass(frozen=True)
@@ -70,7 +80,7 @@ class LeaderboardSchedule:
             raise ValueError("请填写有效的 QQ 群号。")
         platform_id, group_id = match.groups("") if match else ("", "")
         days = config["days"]
-        if type(days) is not int or not 1 <= days <= 365:
+        if not valid_progress_days(days):
             raise ValueError("统计天数须为 1 到 365 的整数。")
         server = config["server"]
         if server not in ("cn", "jp", "custom"):
@@ -409,7 +419,9 @@ class LeaderboardPublisher:
                 if schedule is None:
                     schedule = candidate
         if schedule is None:
-            schedule = LeaderboardSchedule.from_config({"target": group})
+            schedule = LeaderboardSchedule.from_config(
+                {"target": group, "days": default_progress_days(config)}
+            )
         schedule = replace(schedule, platform_id=platform)
         with BytesIO() as image:
             await self._render(schedule, datetime.now(BEIJING), image, scheduled=False)
