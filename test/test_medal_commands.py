@@ -2,6 +2,8 @@
 
 import asyncio
 import base64
+import hashlib
+import json
 import sys
 from io import BytesIO
 from types import SimpleNamespace
@@ -92,6 +94,20 @@ def test_medal_text_fallback_and_paging(tmp_path, monkeypatch):
                 service.db.close()
 
     asyncio.run(run())
+
+
+def test_active_medal_art_matches_versioned_reference():
+    root = medal_art.REFERENCE
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["active"] == medal_art.ACTIVE_ART
+    assets = {entry["file"]: entry for entry in manifest["assets"]}
+    for name in ("blank.png", "bound.png"):
+        key = f"{medal_art.ACTIVE_ART}/{name}"
+        file = root / key
+        assert hashlib.sha256(file.read_bytes()).hexdigest() == assets[key]["sha256"]
+        with Image.open(file) as image:
+            assert image.mode == "RGBA" and image.size == (1254, 1254)
+            assert image.getchannel("A").getbbox() == (80, 80, 1174, 1174)
 
 
 def test_offline_art_and_beijing_date():

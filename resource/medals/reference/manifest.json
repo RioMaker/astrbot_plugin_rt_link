@@ -1,7 +1,7 @@
 {
   "generator": "image_gen",
   "transparent_background": true,
-  "active": "gold-v3",
+  "active": "gold-v4",
   "assets": [
     {
       "file": "gold-v1/bound.png",
@@ -26,6 +26,26 @@
       "source": "gold-v3/bound.png",
       "sha256": "259771194f1548f636d2d874709a28f58a2fad9cd5e16fc20a9ebfc6e0d75eab",
       "prompt": "Use case: precise-object-edit. Create a fully BLANK matching patterned gold medal background from this exact coin. Erase absolutely ALL central raised logo artwork including both drum character figures, the sticks, the emphasis marks, the word RTLINK, underline and three round beads. Replace all of that artwork with the natural continuation of the existing engraved field. Make the top half a continuous field of delicate finely tooled radial sunrays from the exact center of the coin to its inner edge, with no sun icon. Make the lower half a continuous, edge-to-edge Japanese seigaiha shallow engraved staggered arcs wave field, matching the exact scale of the existing waves, flowing horizontally from left to right. These engravings should be subtle enough for a new relief to be added later. Preserve the outer contour, eight polished dome studs in their original locations, fine inner milgrain dot border, brushed gold band, bright yellow 24-karat gold, thickness, illumination and straight-on framing exactly as the supplied reference. No inscription, absolutely NO lettering, no central mark, no new elements. Entire front view of a single centered perfectly circular gold medal on a square transparent canvas, leave a narrow transparent margin. No outside shadow."
+    },
+    {
+      "file": "gold-v4/blank.png",
+      "source": "../../help/kkz-logo.png",
+      "references": [
+        "../../../logo.png"
+      ],
+      "template": "樱花唐草纹候选章坯（未采用的中间稿）。用 RTLink 标志和可可子头像替换其边饰，最后以 SVG 正圆外框渲染。",
+      "sha256": "ec62b4cbfbde4e46e1d1a52e5e31c6fc084b91e1d7525c6b86ac6a1fd065dd48",
+      "prompt": "Use case: precise-object-edit. Create one premium Japanese Taiko no Tatsujin rhythm-game medal BLANK with a custom decorative border. Image 1 is the exact coin template to EDIT. Image 2 is the reference for the round joyful Taiko note faces and wooden drumsticks only. Image 3 is the exact character reference for 可可子 (KekezI) only. Keep the original all-gold coin, same thin polished outer lip and crisp beveled inner rim, same large completely EMPTY matte gold central field, same front view and scale. Redesign ONLY the narrow decorative band in image 1. Remove ALL sakura flowers, leaves and vines. Replace them with a bespoke continuous raised gold frieze that evokes a Taiko no Tatsujin note highway curving around the circumference.\nAt twelve o'clock set a single miniature upright, finely sculpted chibi HEAD cameo of the mascot from image 3 into the top border as its crest: very wide cute face, bobbed hair with bangs and two short upward flipping side ponytails tied with bows, oval eyes, tiny catlike w-shaped mouth, little faceted diamond hairpin, and her distinctive three-point round-tipped little crown. Head only, about 14% of coin width, nested in rim, the crown stays inside the outer silhouette, the face may overlap the inner lip very slightly. Preserve that exact mascot likeness. At six o'clock a pair of slim crossed round-tipped Japanese bachi drumming sticks and three short impact rays. \nAlong both sides between these two anchors, create an elegant symmetrical engraved rhythm pattern flowing in an arc: recognizable happy Taiko no Tatsujin DON and KA drum note faces like the faces of the two drums in image 2 (round face, thick ring around it, two tiny eyes, wide joyous open smile), grouped in syncopated pairs and trios of smaller and larger beats, separated with sweeping curved parallel speed lines, an occasional elongated rounded drumroll note with a face on its leading end, and tiny tapered burst accents like an arcade hit. Keep the little faces upright and readable. Use sculpted gold-on-gold highlights and deep honey-gold incisions, alternate brushed and polished faces, confident simple contours. Make the border an integrated rhythmic relief ornament, with air and pauses, avoiding a string of beads. No plain dots, rivets, studs, floral motifs, laurel, musical clefs, or western music notes. Keep the entire center uninscribed and EMPTY, ready for a future emblem. No logos, absolutely no words or lettering, no RTLINK text. The ONLY material/color anywhere is realistic solid 24k yellow gold, not enamel. No red, blue, green, purple or silver. Perfectly round orthographic coin, centered square true transparent background, equal clear padding all around, diameter about 87% of canvas, no exterior glow, no drop shadow."
+    },
+    {
+      "file": "gold-v4/bound.png",
+      "source": "gold-v4/blank.png",
+      "references": [
+        "gold-v3/bound.png"
+      ],
+      "template": "保留定稿章坯，在 1254 × 1254 画布上以 SVG 椭圆窗口叠加生成的章心（cx=627, cy=646, rx=430, ry=407）。",
+      "sha256": "ba8d260faf4acfce2531e4dc7f2fa43c76b60e929e837b7930e2e657bdbd8801",
+      "prompt": "Use case: compositing. Place a miniature of the full raised RTLINK emblem from image 2 into the EMPTY CENTRAL FIELD of image 1. Image 1 is the exact master blank coin to edit, and image 2 provides the emblem only. Preserve image 1 exactly at its present size, angle and position, with its original untouched outer silhouette, transparent margin, crowned chibi girl at the top, smiling taiko music notes, drumroll notes, curved streaks on the sides and crossed bachi at bottom. Make NO CHANGE to that approved ornamental frame. Scale the emblem artwork from image 2 down to fit fully between the girl's chin and the bottom crossed drumsticks, leaving a little air on every side. Reproduce the two high-fiving taiko characters with exactly their happy eyes and mouths, small arms and feet, two raised sticks, three impact rays, three small beads above the large bold uppercase custom lettering \"RTLINK\" spelled R T L I N K in one word with the original arched gold underline. Behind them inside this central field alone add the subdued golden sunray engraving in the upper half and the fine nested seigaiha wave engraving in the lower half from image 2. Absolutely no plain rivets or edging from image 2, use ONLY the outer rim of image 1. Preserve the same premium yellow gold relief, the dimensional rounded highlights, dark gold recessed contours, and polished gold lettering. ONE coin, no additional inscriptions, no other colors. Dead-on and centered. Original square canvas padded as in image 1, full coin visible with 6.4 percent clear margin each side, transparent outside the coin."
     }
   ]
 }

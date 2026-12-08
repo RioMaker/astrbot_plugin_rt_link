@@ -40,7 +40,7 @@ RTLink 是 AstrBot 的太鼓达人成绩插件。支持菌菌和 Sakura 账号�
 
 ## 勋章
 
-<img src="resource/medals/reference/gold-v3/bound.png" alt="初次连结，全金双鼓浮雕勋章" width="120">
+<img src="resource/medals/reference/gold-v4/bound.png" alt="初次连结，可可子与太鼓音符环绕的全金双鼓勋章" width="120">
 
 首次绑定菌菌或 Sakura 账号即可获得「初次连结」。已绑定的老用户会自动补领。每个 QQ 共用一本勋章册，切换来源、解绑和重新绑定都会保留已获勋章。
 

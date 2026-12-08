@@ -19,6 +19,7 @@ else:
 
 
 REFERENCE = Path(__file__).resolve().parent / "resource" / "medals" / "reference"
+ACTIVE_ART = "gold-v4"
 ART = {
     "bound": ("双鼓", ""),
     "rating": ("RT 目标", "RT"),
@@ -33,7 +34,7 @@ def _icon(key):
     # 仅将小图留在内存中。原图用作以后创作同系列勋章的基准。
     _, mark = ART[key]
     file = "blank.png" if mark else "bound.png"
-    with Image.open(REFERENCE / "gold-v3" / file) as source:
+    with Image.open(REFERENCE / ACTIVE_ART / file) as source:
         icon = source.convert("RGBA")
         icon.thumbnail((200, 200), Image.Resampling.LANCZOS)
     if mark:
