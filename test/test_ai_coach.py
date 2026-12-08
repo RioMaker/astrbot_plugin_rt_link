@@ -168,7 +168,7 @@ def test_direct_query_and_task_tools_are_registered():
     assert tools == {
         "query_rtlink", "get_player_overview", "recommend_practice",
         "query_song_brief", "query_dan_course", "evaluate_player_dan",
-        "query_rtlink_registered",
+        "query_rtlink_registered", "show_rtlink_leaderboard",
     }
 
 

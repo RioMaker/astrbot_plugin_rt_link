@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sqlite3
+import sys
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -326,6 +327,92 @@ def fake_event(*, private=False):
 
     event.send = send
     return event
+
+
+def test_leaderboard_is_group_only_and_independent_of_registered_queries(monkeypatch):
+    async def run():
+        plugin = object.__new__(main.RTLinkPlugin)
+        plugin.cfg = {"registered_query_limit_per_message": 0, "leaderboard_progress_period": "week"}
+        calls = []
+
+        async def preview(config, platform, group, period, date):
+            calls.append((platform, group, period, date))
+            await asyncio.sleep(0)
+            return [b"page1", b"page2"]
+
+        plugin.leaderboards = SimpleNamespace(preview=preview)
+        monkeypatch.setitem(sys.modules, "astrbot.api.message_components",
+                            SimpleNamespace(Image=SimpleNamespace(fromBytes=bytes)))
+        shared = Tools(plugin, available=False)
+        board = Tool(main.LEADERBOARD_TOOL, handler=plugin.show_rtlink_leaderboard)
+        shared.add_tool(board)
+
+        async def prepare(event):
+            event.chain_result = list
+            req = SimpleNamespace(func_tool=shared)
+            await plugin.registered_query_catalog(event, req)
+            assert shared.get_tool(board.name) is board
+            return req.func_tool.get_tool(board.name)
+
+        for reason in ("private", "no_group", "platform", "plugin", "disabled", "inactive"):
+            ev = fake_event()
+            if reason == "private":
+                ev._private = True
+            elif reason == "no_group":
+                ev._group_id = ""
+            elif reason == "platform":
+                ev.get_platform_name = lambda: "other"
+            elif reason == "plugin":
+                ev.plugins_name = ["other"]
+            plugin.cfg["ai_query_limit_per_message"] = 0 if reason == "disabled" else 2
+            board.active = reason != "inactive"
+            assert await prepare(ev) is None
+            assert (await board.handler(ev)).stopped
+            assert not ev.sends and not calls
+
+        board.active = True
+        ev = fake_event()
+        assert await prepare(ev) is board
+        wrong = await plugin.query_rtlink(ev, [{"tool": board.name}], export=True)
+        assert json.loads(wrong)["status"] == "invalid_argument"
+        assert not ev.sends and not hasattr(ev, "_rtlink_ai_state")
+        results = await asyncio.gather(board.handler(ev), board.handler(ev, " WEEK "))
+        assert all(result.stopped and not result.chain for result in results)
+        assert calls == [("qq-adapter", "123", "week", "")]
+        assert ev.sends == [[b"page1", b"page2"]]
+        await board.handler(ev, "month", "２０２６-１１")
+        assert calls[-1] == ("qq-adapter", "123", "month", "2026-11")
+        assert ev._rtlink_ai_state["calls"] == 2
+        await board.handler(ev, "day")
+        assert len(calls) == len(ev.sends) == 2
+        assert "预算" in ev.get_extra("rtlink_leaderboard_status")
+
+        ev = fake_event()
+        await prepare(ev)
+        await board.handler(ev, "year")
+        await board.handler(ev, "day", {"group": "999"})
+        assert len(calls) == len(ev.sends) == 2 and all("请选择" in msg for msg in ev.sends)
+        ev = fake_event()
+        await prepare(ev)
+        attempts = []
+
+        async def fail_send(message):
+            attempts.append(message)
+            raise OSError("private transport details")
+
+        ev.send = fail_send
+        assert (await board.handler(ev, "day")).stopped
+        assert ev.get_extra("rtlink_leaderboard_status") == "进步榜发送失败。"
+        await board.handler(ev, "day")
+        assert len(attempts) == 1 and len(calls) == 3
+
+        ev = fake_event()
+        await prepare(ev)
+        plugin.cfg["ai_query_limit_per_message"] = 0
+        await board.handler(ev, "day")
+        assert not ev.sends and len(calls) == 3
+
+    asyncio.run(run())
 
 
 def test_group_and_dashboard_executor_order_and_acl(library, tmp_path):

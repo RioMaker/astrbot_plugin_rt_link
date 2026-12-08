@@ -37,7 +37,7 @@ if __package__:
         PROGRESS_COMMANDS,
     )
     from .dan_query import match_rank, match_region, query_dan_courses_text
-    from .leaderboards import LeaderboardPublisher, ProgressDateError
+    from .leaderboards import LeaderboardPublisher, ProgressDateError, default_progress_period
     from .query_drafts import DraftGenerator, TOOL_DESCRIPTION, TOOL_NAME, TOOL_PARAMETERS
     from .registered_queries import QueryError, QueryExecutor, QueryRegistry, render_group_result
     from .sakura_client import SakuraClient
@@ -70,7 +70,7 @@ else:
         PROGRESS_COMMANDS,
     )
     from dan_query import match_rank, match_region, query_dan_courses_text
-    from leaderboards import LeaderboardPublisher, ProgressDateError
+    from leaderboards import LeaderboardPublisher, ProgressDateError, default_progress_period
     from query_drafts import DraftGenerator, TOOL_DESCRIPTION, TOOL_NAME, TOOL_PARAMETERS
     from registered_queries import QueryError, QueryExecutor, QueryRegistry, render_group_result
     from sakura_client import SakuraClient
@@ -89,10 +89,11 @@ else:
 PLUGIN_NAME = "rt_link"
 PLUGIN_AUTHOR = "Rio"
 PLUGIN_DESC = "太鼓达人成绩查询、AI v2 Rating 与菌菌 / Sakura 账号管理"
-PLUGIN_VERSION = "v0.23.3"
+PLUGIN_VERSION = "v0.23.4"
 
 DEFAULT_AI_QUERY_LIMIT = 2
 REGISTERED_QUERY_TOOL = "query_rtlink_registered"
+LEADERBOARD_TOOL = "show_rtlink_leaderboard"
 BINDINGS_KEY = "bindings"
 BIND_PRIVATE_MESSAGE = "请在私聊中发送绑定指令，避免在群聊公开凭据。"
 
@@ -769,16 +770,23 @@ class RTLinkPlugin(Star):
         limit = self.cfg.get("registered_query_limit_per_message", 1)
         return limit if type(limit) is int and 0 <= limit <= 3 else 1
 
-    def _registered_group_allowed(self, event):
+    def _ai_group_allowed(self, event):
         allowed = getattr(event, "plugins_name", None)
         return (
             bool(event.get_group_id()) and not event.is_private_chat()
             and (allowed is None or "*" in allowed or PLUGIN_NAME in allowed)
-            and self.ai_query_limit_per_message > 0 and self.registered_query_limit > 0
+            and self.ai_query_limit_per_message > 0
         )
+
+    def _registered_group_allowed(self, event):
+        return self._ai_group_allowed(event) and self.registered_query_limit > 0
+
+    def _leaderboard_allowed(self, event):
+        return self._ai_group_allowed(event) and event.get_platform_name() == "aiocqhttp"
 
     @filter.on_llm_request(priority=-50)
     async def registered_query_catalog(self, event, request):
+        event._rtlink_leaderboard_allowed = False
         event._rtlink_registered_allowed = False
         event._rtlink_registered_ids = frozenset()
         event._rtlink_draft_allowed = False
@@ -786,12 +794,18 @@ class RTLinkPlugin(Star):
         if tools is None:
             return
         stable = tools.get_tool(REGISTERED_QUERY_TOOL)
-        if stable is None and tools.get_tool(TOOL_NAME) is None:
+        board = tools.get_tool(LEADERBOARD_TOOL)
+        if board is None and stable is None and tools.get_tool(TOOL_NAME) is None:
             return
         # Some host requests share a ToolSet with their persona. Keep mutations local.
         tools = copy(tools)
         tools.tools = list(tools.tools)
         request.func_tool = tools
+        if board is not None:
+            if board.active and self._leaderboard_allowed(event):
+                event._rtlink_leaderboard_allowed = True
+            else:
+                tools.remove_tool(LEADERBOARD_TOOL)
         tools.remove_tool(TOOL_NAME)
         if stable is None or not self._registered_group_allowed(event) or not stable.active:
             tools.remove_tool(REGISTERED_QUERY_TOOL)
@@ -835,6 +849,43 @@ class RTLinkPlugin(Star):
         logger.info("rt_link：%s", status)
         # ToolExecutor sets this as the event result and signals the runner to
         # finish. An empty chain avoids sending again in a sibling tool call.
+        return event.make_result().stop_event()
+
+    @filter.llm_tool(name=LEADERBOARD_TOOL)
+    async def show_rtlink_leaderboard(
+        self, event: AstrMessageEvent, period: str = "", date: str = ""
+    ):
+        """在当前 QQ 群直接展示本群 RT 进步排行榜图片，发图后结束本轮，不解读榜单。仅查看，不能改设置或定时发送。
+
+        Args:
+            period(string): day 日榜、week 周榜、month 月榜。未指定周期时传空字符串，使用群榜默认配置。
+            date(string): 北京时间，留空查本期。历史日榜或周榜传 YYYY-MM-DD（周内任一天），月榜传 YYYY-MM。
+        """
+        if (
+            not getattr(event, "_rtlink_leaderboard_allowed", False)
+            or not self._leaderboard_allowed(event)
+        ):
+            return event.make_result().stop_event()
+        if isinstance(period, str) and isinstance(date, str):
+            period = self._keyword(period.strip()) or default_progress_period(self.cfg)
+            date = self._keyword(date.strip())
+        else:
+            period, date = "", ""
+
+        async def send_board():
+            try:
+                if period not in PROGRESS_COMMANDS.values():
+                    await event.send(event.plain_result("请选择进步日榜、周榜或月榜，日期可省略。"))
+                else:
+                    async for reply in self.leaderboard_cmd(event, period=period, args=date):
+                        await event.send(reply)
+            except Exception as error:  # noqa: BLE001 -- avoid leaking adapter errors or retrying sends
+                logger.warning("rt_link：进步榜发送失败（%s）。", type(error).__name__)
+                return "进步榜发送失败。"
+            return "进步榜请求已处理。"
+
+        status = await self._run_ai_tool(event, (LEADERBOARD_TOOL, period, date), send_board)
+        event.set_extra("rtlink_leaderboard_status", status)
         return event.make_result().stop_event()
 
     @filter.llm_tool(name=REGISTERED_QUERY_TOOL)
@@ -890,6 +941,7 @@ class RTLinkPlugin(Star):
         比较双方时分别查询 caller 和 bot，绝不将发言者的成绩当作 AI 自己的成绩。
 
         一次组合多项查询、多首歌曲或比较，通常一次取全，第二次仅补充或消歧。登记的公共配置和近似难度查询使用 query_rtlink_registered。
+        本群 RT 进步排行榜请单独调用 show_rtlink_leaderboard，不要放入 queries。
 
         queries 中每项格式为 {"tool":"工具名","args":{参数}}，最多24项，省略 args 表示默认参数。
         玩家统计：get_player_overview/get_player_rating/get_player_profile/get_rhythm_weakness/get_genre_strength 无参数；
@@ -919,6 +971,8 @@ class RTLinkPlugin(Star):
         """
         try:
             queries = query_gateway.validate_queries(queries)
+            if any(isinstance(item, dict) and item.get("tool") == LEADERBOARD_TOOL for item in queries):
+                raise ValueError("请单独调用 show_rtlink_leaderboard 在当前 QQ 群发榜。")
             # A misrouted chart request must never open an account snapshot or
             # export an attachment. Legacy operation names keep their meaning.
             chart_ids = (set(query_gateway.CONFIGURATION_ACTIONS)
