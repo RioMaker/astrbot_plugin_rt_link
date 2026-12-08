@@ -2,27 +2,29 @@
 
 import asyncio
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import aiohttp
 
 if __package__:
-    from .account_identity import _onebot_data
+    from .account_identity import _onebot_data, onebot_accounts
     from .auto_sync import BEIJING, WEEKDAYS, SyncSchedule
     from .leaderboard_image import LIMIT, render_progress_leaderboard
     from .rating import MAX_PLAYER_RATING, RATING_ALGORITHM_VERSION
 else:
-    from account_identity import _onebot_data
+    from account_identity import _onebot_data, onebot_accounts
     from auto_sync import BEIJING, WEEKDAYS, SyncSchedule
     from leaderboard_image import LIMIT, render_progress_leaderboard
     from rating import MAX_PLAYER_RATING, RATING_ALGORITHM_VERSION
 
 
 RENDERERS = {"progress": render_progress_leaderboard}
+GROUP_ID = r"[1-9][0-9]{0,18}"
 MAX_AVATAR_BYTES = 256 * 1024
 LEADERBOARD_ENABLED_DEFAULT = True
 LEADERBOARD_PLAN_DEFAULTS = {
@@ -49,6 +51,8 @@ class LeaderboardSchedule:
 
     @property
     def origin(self):
+        if not self.platform_id:
+            return self.group_id
         return f"{self.platform_id}:GroupMessage:{self.group_id}"
 
     @classmethod
@@ -59,14 +63,12 @@ class LeaderboardSchedule:
             raise ValueError("请选择可用的榜单模板。")
         target = config["target"]
         if not isinstance(target, str):
-            raise TypeError("目标群会话须为文本。")
+            raise TypeError("目标群号须为文本。")
         target = target.strip()
-        match = re.fullmatch(r"([^:\s]+):GroupMessage:([1-9][0-9]{0,18})", target)
+        match = re.fullmatch(rf"(?:([^:\s]+):GroupMessage:)?({GROUP_ID})", target)
         if not match and (target or not allow_empty_target):
-            raise ValueError(
-                "目标须为 OneBot 群会话，格式为 平台ID:GroupMessage:群号。"
-            )
-        platform_id, group_id = match.groups() if match else ("", "")
+            raise ValueError("请填写有效的 QQ 群号。")
+        platform_id, group_id = match.groups("") if match else ("", "")
         days = config["days"]
         if type(days) is not int or not 1 <= days <= 365:
             raise ValueError("统计天数须为 1 到 365 的整数。")
@@ -179,6 +181,70 @@ def _rank_progress(db, bindings, members, server, start, end, default_server):
     for entry in rows:
         by_player.setdefault(entry.player_id, entry)
     return list(by_player.values())[:LIMIT]
+
+
+def _onebot_adapters(context):
+    manager = getattr(context, "platform_manager", None)
+    adapters = manager.get_insts() if manager else ()
+    return {
+        adapter.meta().id: adapter for adapter in adapters
+        if adapter.meta().name == "aiocqhttp"
+    }
+
+
+async def _group_list(adapters):
+    calls = []
+    complete = True
+    for platform, adapter in adapters.items():
+        try:
+            client = adapter.get_client()
+            for params in onebot_accounts(client):
+                calls.append((platform, _onebot_data(client, "get_group_list", **params)))
+        except Exception:  # noqa: BLE001 -- keep other platforms available
+            complete = False
+    groups = {}
+    results = await asyncio.gather(*(call for _, call in calls))
+    for (platform, _), rows in zip(calls, results):
+        if not isinstance(rows, list):
+            complete = False
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            group = str(row.get("group_id") or "").strip()
+            if not re.fullmatch(GROUP_ID, group):
+                continue
+            name = row.get("group_name")
+            name = name.strip()[:200] if isinstance(name, str) else ""
+            if name or (platform, group) not in groups:
+                groups[platform, group] = name
+    return groups, complete
+
+
+async def leaderboard_groups(context):
+    adapters = _onebot_adapters(context)
+    groups, complete = await _group_list(adapters)
+    return {
+        "items": [
+            {"platform_id": platform, "group_id": group, "group_name": name}
+            for (platform, group), name in sorted(groups.items(), key=lambda item: item[1])
+        ],
+        "multiple": len(adapters) > 1,
+        "complete": bool(adapters) and complete,
+    }
+
+
+async def _resolve_target(context, schedule):
+    if schedule.platform_id:
+        return schedule
+    adapters = _onebot_adapters(context)
+    if len(adapters) == 1:
+        return replace(schedule, platform_id=next(iter(adapters)))
+    groups, complete = await _group_list(adapters)
+    matches = [platform for platform, group in groups if group == schedule.group_id]
+    if not complete or len(matches) != 1:
+        raise ValueError("无法唯一确定发送平台，请从已有群中选择。")
+    return replace(schedule, platform_id=matches[0])
 
 
 async def _group_members(context, schedule):
@@ -319,9 +385,37 @@ class LeaderboardPublisher:
                 max(scheduled_at, datetime.now(BEIJING))
             )
 
-    async def _publish(self, schedule, end):
-        from astrbot.api.event import MessageChain
+    async def preview(self, config, platform, group):
+        """Render for the requesting group, even when the timer is paused."""
+        if not re.fullmatch(GROUP_ID, group):
+            raise ValueError("无法识别当前群号。")
+        schedule = None
+        plans = config.get("leaderboard_schedules")
+        for item in plans if isinstance(plans, list) else ():
+            if not isinstance(item, dict):
+                continue
+            try:
+                candidate = LeaderboardSchedule.from_config(item)
+            except (ValueError, TypeError):
+                continue
+            if (
+                candidate.template == "progress"
+                and candidate.group_id == group
+                and candidate.platform_id in ("", platform)
+            ):
+                if item.get("enabled") is True:
+                    schedule = candidate
+                    break
+                if schedule is None:
+                    schedule = candidate
+        if schedule is None:
+            schedule = LeaderboardSchedule.from_config({"target": group})
+        schedule = replace(schedule, platform_id=platform)
+        with BytesIO() as image:
+            await self._render(schedule, datetime.now(BEIJING), image, scheduled=False)
+            return image.getvalue()
 
+    async def _render(self, schedule, end, output, *, scheduled):
         start = end - timedelta(days=schedule.days)
         members = await _group_members(self.context, schedule)
         bindings = await self.service.store.load()
@@ -335,16 +429,22 @@ class LeaderboardPublisher:
             end,
             self.service.default_server,
         )
-        if self._stop.is_set():
+        if scheduled and self._stop.is_set():
             return
         avatars = await _load_avatars(entries)
-        if self._stop.is_set():
+        if scheduled and self._stop.is_set():
             return
+        await asyncio.to_thread(
+            RENDERERS[schedule.template], entries, avatars, start, end, output
+        )
+
+    async def _publish(self, schedule, end):
+        from astrbot.api.event import MessageChain
+
+        schedule = await _resolve_target(self.context, schedule)
         with TemporaryDirectory(prefix="leaderboard-", dir=self.data_dir) as folder:
             path = Path(folder) / "rt-progress.png"
-            await asyncio.to_thread(
-                RENDERERS[schedule.template], entries, avatars, start, end, path
-            )
+            await self._render(schedule, end, path, scheduled=True)
             if not self._stop.is_set():
                 sent = await asyncio.wait_for(
                     self.context.send_message(

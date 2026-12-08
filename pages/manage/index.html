@@ -73,12 +73,16 @@
         </form>
       </section>
       <section class="panel" aria-labelledby="leaderboard-settings-title">
-        <div class="section-title"><h2 id="leaderboard-settings-title">定时榜单</h2></div>
+        <div class="section-title">
+          <h2 id="leaderboard-settings-title">定时榜单</h2>
+          <button type="button" id="refresh-groups" class="secondary">刷新群列表</button>
+        </div>
         <form id="leaderboard-settings-form" class="sync-settings-form">
           <label class="sync-toggle">
             <input id="leaderboard-enabled" type="checkbox" role="switch" disabled aria-describedby="leaderboard-settings-help">启用定时榜单
           </label>
-          <p id="leaderboard-settings-help" class="muted">总开关关闭时暂停发榜，仍可编辑各群的发送计划。</p>
+          <p id="leaderboard-settings-help" class="muted">关闭后暂停定时发送。随时可在目标群发送 <code>/rtlink 进步榜</code> 测试。</p>
+          <p id="groups-notice" class="muted settings-status" role="status" hidden></p>
           <div id="leaderboard-plans" class="leaderboard-plans"></div>
           <p id="leaderboard-empty" class="muted" hidden>还没有发送计划。</p>
           <div class="leaderboard-actions">
@@ -98,9 +102,11 @@
               <label>榜单模板
                 <select name="__template_key" required><option value="progress">RT 进步榜</option></select>
               </label>
-              <label class="leaderboard-target">目标群会话
-                <input name="target" type="text" placeholder="qq:GroupMessage:123456789">
-                <small>填写平台 ID、GroupMessage 和 QQ 群号，以冒号隔开。</small>
+              <label class="leaderboard-target">已有群
+                <select name="candidate"></select>
+              </label>
+              <label>目标群号
+                <input name="target" type="text" inputmode="numeric" pattern="[1-9][0-9]{0,18}" title="请填写纯数字 QQ 群号" placeholder="选择已有群或直接填群号">
               </label>
               <label>菌菌服务器
                 <select name="server" required>

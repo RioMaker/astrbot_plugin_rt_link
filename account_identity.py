@@ -94,6 +94,13 @@ class BindingChat:
             del self._pending[key]
 
 
+def onebot_accounts(client):
+    connections = getattr(client, "_wsr_api_clients", None)
+    if isinstance(connections, Mapping):
+        return [{"self_id": key} for key in connections if key != "*"] or [{}]
+    return [{}]
+
+
 class QQFriendNicknames:
     """Backfill existing QQ users from the bot's friend list without per-user calls."""
 
@@ -114,14 +121,7 @@ class QQFriendNicknames:
                 if adapter.meta().name != "aiocqhttp":
                     continue
                 client = adapter.get_client()
-                connections = getattr(client, "_wsr_api_clients", None)
-                bot_ids = (
-                    [key for key in connections if key != "*"]
-                    if isinstance(connections, Mapping)
-                    else []
-                )
-                for bot_id in bot_ids or [None]:
-                    params = {"self_id": bot_id} if bot_id else {}
+                for params in onebot_accounts(client):
                     calls.append(_onebot_data(client, "get_friend_list", **params))
             names = {}
             for rows in await asyncio.gather(*calls):

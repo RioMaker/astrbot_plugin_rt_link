@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import mock_astrbot as mock
+import pytest
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -118,14 +119,15 @@ def test_template_is_4_by_5_and_crops_avatars_as_circles(tmp_path):
         assert result.getpixel((225, 593)) == background.getpixel((225, 593))
 
 
-def test_configured_schedule_sends_png_and_cleans_up(tmp_path, monkeypatch):
+@pytest.mark.parametrize("target", [TARGET, "123456789"])
+def test_configured_schedule_sends_png_and_cleans_up(tmp_path, monkeypatch, target):
     schema = json.loads(
         (Path(main.__file__).parent / "_conf_schema.json").read_text(encoding="utf-8")
     )
     fields = schema["leaderboard_schedules"]["templates"]["progress"]["items"]
     template = {key: value["default"] for key, value in fields.items()}
-    plan = {**template, "__template_key": "progress", "enabled": True, "target": TARGET}
-    assert boards.LeaderboardSchedule.from_config(plan).origin == TARGET
+    plan = {**template, "__template_key": "progress", "enabled": True, "target": target}
+    assert boards.LeaderboardSchedule.from_config(plan).origin == target
 
     class MessageChain:
         def file_image(self, path):
@@ -164,10 +166,11 @@ def test_configured_schedule_sends_png_and_cleans_up(tmp_path, monkeypatch):
             return {}
 
         adapter = SimpleNamespace(
-            meta=lambda: SimpleNamespace(name="aiocqhttp"),
+            meta=lambda: SimpleNamespace(name="aiocqhttp", id="qq-adapter"),
             get_client=lambda: SimpleNamespace(call_action=group_members),
         )
         context = mock.Context()
+        context.platform_manager = SimpleNamespace(get_insts=lambda: [adapter])
         context.get_platform_inst = lambda instance: (
             adapter if instance == "qq-adapter" else None
         )
@@ -213,5 +216,90 @@ def test_configured_schedule_sends_png_and_cleans_up(tmp_path, monkeypatch):
             await plugin.terminate()
         assert len(delivered) == 1
         assert not delivered[0].exists()
+
+    asyncio.run(run())
+
+
+def test_bare_group_requires_a_unique_platform():
+    def adapter(platform, groups):
+        async def call(action, **params):
+            assert action == "get_group_list"
+            return groups
+
+        return SimpleNamespace(
+            meta=lambda: SimpleNamespace(name="aiocqhttp", id=platform),
+            get_client=lambda: SimpleNamespace(call_action=call),
+        )
+
+    async def run():
+        group = [{"group_id": "123456789", "group_name": "群名"}]
+        adapters = [adapter("qq-adapter", group), adapter("other", [])]
+        context = SimpleNamespace(platform_manager=SimpleNamespace(get_insts=lambda: adapters))
+        schedule = boards.LeaderboardSchedule.from_config({"target": "123456789"})
+        assert (await boards._resolve_target(context, schedule)).origin == TARGET
+        for rows in (group, None):
+            adapters[1] = adapter("other", rows)
+            with pytest.raises(ValueError, match="发送平台"):
+                await boards._resolve_target(context, schedule)
+        explicit = boards.LeaderboardSchedule.from_config({"target": TARGET})
+        assert await boards._resolve_target(context, explicit) == explicit
+
+    asyncio.run(run())
+
+
+def test_group_command_renders_only_here_even_when_paused(tmp_path, monkeypatch):
+    async def run():
+        calls = []
+
+        async def members(action, **params):
+            calls.append((action, params))
+            return []
+
+        adapter = SimpleNamespace(
+            meta=lambda: SimpleNamespace(name="aiocqhttp", id="qq-adapter"),
+            get_client=lambda: SimpleNamespace(call_action=members),
+        )
+        context = mock.Context()
+        context.get_platform_inst = lambda name: adapter if name == "qq-adapter" else None
+        monkeypatch.setattr(main.StarTools, "get_data_dir", lambda _name: str(tmp_path))
+        monkeypatch.setitem(sys.modules, "astrbot.api.message_components",
+                            SimpleNamespace(Image=SimpleNamespace(fromBytes=bytes)))
+        config = {
+            "chart_library_auto_install": False,
+            "leaderboard_enabled": False,
+            "leaderboard_schedules": [
+                {"target": "other:GroupMessage:123456789", "days": 2, "enabled": True},
+                {"target": "123456789", "days": 14, "server": "jp", "enabled": True},
+            ],
+        }
+        plugin = main.RTLinkPlugin(context, config)
+        ranked = []
+
+        def rank(db, bindings, members, server, start, end, default):
+            ranked.append((server, (end - start).days))
+            return []
+
+        monkeypatch.setattr(boards, "_rank_progress", rank)
+
+        async def command(name, group="123456789"):
+            event = mock.AstrMessageEvent("123", not group, False, "/rtlink " + name, group_id=group)
+            event.chain_result = lambda chain: chain[0]
+            return [reply async for reply in plugin.rtlink(event)]
+
+        try:
+            await plugin.initialize()
+            assert "群内" in (await command("进步榜", ""))[0]
+            assert "用法" in (await command("进步榜 88888"))[0]
+            assert not calls
+            for name, group in (("进步榜", "123456789"), ("RT 进步榜", "98765"), ("RT进步榜", "98765")):
+                (png,) = await command(name, group)
+                with Image.open(BytesIO(png)) as image:
+                    assert image.format == "PNG" and image.size == (1120, 626)
+                assert calls[-1] == ("get_group_member_list", {"group_id": int(group)})
+            assert ranked == [("jp", 14), ("cn", 7), ("cn", 7)]
+            assert plugin.leaderboards._task is None
+            assert not list(tmp_path.glob("leaderboard-*"))
+        finally:
+            await plugin.terminate()
 
     asyncio.run(run())

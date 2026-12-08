@@ -10,6 +10,9 @@ const state = {
   pending: null,
   settingsBusy: false,
   settingsReady: false,
+  groups: [],
+  multiplePlatforms: false,
+  groupsComplete: false,
 };
 const pageSize = 20;
 const dialog = $("account-dialog");
@@ -238,6 +241,48 @@ async function mutate(account, source, action, credentials = {}) {
   }
 }
 
+function matchGroup(plan) {
+  const { target, candidate } = plan.elements;
+  const matches = state.groups.filter(g => g.group_id === target.value &&
+    (!plan.dataset.platform || g.platform_id === plan.dataset.platform));
+  const canMatch = plan.dataset.platform || !state.multiplePlatforms || state.groupsComplete;
+  candidate.selectedIndex = canMatch && matches.length === 1 ? state.groups.indexOf(matches[0]) + 1 : 0;
+  target.setCustomValidity(matches.length > 1 ? "多个平台加入了这个群，请从已有群中选择发送平台。" : "");
+}
+
+function fillGroups(plan) {
+  const select = plan.elements.candidate;
+  select.replaceChildren(new Option("手动填写群号", ""));
+  for (const group of state.groups) {
+    const platform = state.multiplePlatforms ? ` · ${group.platform_id}` : "";
+    select.add(new Option(`${group.group_name || "未命名群"}（${group.group_id}）${platform}`, group.group_id));
+  }
+  select.disabled = !state.groups.length;
+  matchGroup(plan);
+}
+
+async function loadGroups() {
+  const refresh = $("refresh-groups");
+  if (refresh.disabled) return;
+  refresh.disabled = true;
+  notice("正在读取群列表…", false, "groups-notice");
+  try {
+    const result = await api("groups");
+    state.groups = result.items;
+    state.multiplePlatforms = result.multiple;
+    state.groupsComplete = result.complete;
+    const message = !result.complete ? "部分群列表未能读取，可手填群号或刷新重试。"
+      : state.groups.length ? "" : "未找到已加入的群，可直接填写群号。";
+    notice(message, false, "groups-notice");
+  } catch {
+    state.groups = [];
+    notice("无法读取群列表，可手填群号或刷新重试。", true, "groups-notice");
+  } finally {
+    refresh.disabled = false;
+    for (const plan of leaderboardPlans.children) fillGroups(plan);
+  }
+}
+
 function appendLeaderboardPlan(values = {}) {
   const plan = $("leaderboard-plan-template").content.firstElementChild.cloneNode(true);
   for (const field of plan.elements) {
@@ -245,17 +290,37 @@ function appendLeaderboardPlan(values = {}) {
     if (field.type === "checkbox") field.checked = values[field.name] === true;
     else field.value = values[field.name];
   }
+  const { target, candidate } = plan.elements;
+  target.value = target.value.trim();
+  const legacy = /^([^:\s]+):GroupMessage:([1-9][0-9]{0,18})$/.exec(target.value);
+  if (legacy) {
+    plan.dataset.platform = legacy[1];
+    target.value = legacy[2];
+  }
+  target.oninput = () => {
+    delete plan.dataset.platform;
+    matchGroup(plan);
+  };
+  candidate.onchange = () => {
+    const group = state.groups[candidate.selectedIndex - 1];
+    plan.dataset.platform = group && state.multiplePlatforms ? group.platform_id : "";
+    target.value = group?.group_id || "";
+    target.setCustomValidity("");
+    if (!group) target.focus();
+  };
+  fillGroups(plan);
   leaderboardPlans.append(plan);
   return plan;
 }
 
 function readLeaderboardPlans() {
-  return Array.from(leaderboardPlans.children, ({ elements }) => {
+  return Array.from(leaderboardPlans.children, ({ elements, dataset }) => {
     const monthDay = elements.month_day.valueAsNumber;
+    const group = elements.target.value.trim();
     return {
       __template_key: elements.__template_key.value,
       enabled: elements.enabled.checked,
-      target: elements.target.value.trim(),
+      target: group && dataset.platform ? `${dataset.platform}:GroupMessage:${group}` : group,
       server: elements.server.value,
       days: elements.days.valueAsNumber,
       frequency: elements.frequency.value,
@@ -304,6 +369,7 @@ async function syncSettings(section) {
   };
   const id = notices[section] || notices.sync;
   if (!section) {
+    void loadGroups();
     for (const status of Object.values(notices)) notice("", false, status);
   }
   const monthDay = syncMonthDay.valueAsNumber;
@@ -375,6 +441,7 @@ async function tab(name) {
 $("tab-users").onclick = () => run(() => tab("users"));
 $("tab-bot").onclick = () => run(() => tab("bot"));
 $("tab-settings").onclick = () => run(() => tab("settings"));
+$("refresh-groups").onclick = loadGroups;
 $("refresh").onclick = () => run(() => tab(state.tab), $("refresh"));
 $("settings-form").onsubmit = (event) => {
   event.preventDefault();

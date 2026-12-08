@@ -13,6 +13,7 @@ if __package__:
     from .leaderboards import (
         LEADERBOARD_ENABLED_DEFAULT,
         LEADERBOARD_PLAN_DEFAULTS,
+        leaderboard_groups,
         normalize_leaderboard_plans,
     )
     from .registered_queries import ACTIONS, EXAMPLES, PARAMETERS, QueryError
@@ -24,6 +25,7 @@ else:
     from leaderboards import (
         LEADERBOARD_ENABLED_DEFAULT,
         LEADERBOARD_PLAN_DEFAULTS,
+        leaderboard_groups,
         normalize_leaderboard_plans,
     )
     from registered_queries import ACTIONS, EXAMPLES, PARAMETERS, QueryError
@@ -346,6 +348,7 @@ class AdminAPI:
             ("action", self.action, "POST"),
             ("settings", self.settings, "GET"),
             ("settings/save", self.save_settings, "POST"),
+            ("groups", self.groups, "GET"),
             ("queries", self.queries, "GET"),
             ("queries/history", self.query_history, "GET"),
             ("queries/change", self.change_query, "POST"),
@@ -421,6 +424,9 @@ class AdminAPI:
 
     async def action(self):
         return await self.accounts.perform(await self._json_body())
+
+    async def groups(self):
+        return await leaderboard_groups(self.plugin.context)
 
     async def settings(self):
         config = self.plugin.cfg

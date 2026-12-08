@@ -331,6 +331,8 @@ class RTLinkPlugin(Star):
 
     async def _dispatch_command(self, event: AstrMessageEvent, rest: str):
         name, args = self._split_command(rest)
+        if name == "rt" and self._keyword(args.strip()) == "进步榜":
+            name, args = "进步榜", ""
         command = COMMAND_BY_NAME.get(name)
         if command is None:
             if self._parse_improve_args(name) is not None:
@@ -346,6 +348,21 @@ class RTLinkPlugin(Star):
         replies = handler(event, args=args) if command.accepts_args else handler(event)
         async for result in replies:
             yield result
+
+    async def leaderboard_cmd(self, event: AstrMessageEvent):
+        group = str(event.get_group_id() or "")
+        if event.is_private_chat() or event.get_platform_name() != "aiocqhttp" or not group:
+            yield event.plain_result("请在要查看榜单的 QQ 群内发送 /rtlink 进步榜。")
+            return
+        try:
+            from astrbot.api.message_components import Image
+
+            png = await self.leaderboards.preview(self.cfg, event.get_platform_id(), group)
+            result = event.chain_result([Image.fromBytes(png)])
+        except Exception as error:  # noqa: BLE001 -- don't expose OneBot details in chat
+            logger.warning(f"rt_link：进步榜生成失败（{type(error).__name__}）。")
+            result = event.plain_result("进步榜生成失败，请检查机器人能否读取本群成员后重试。")
+        yield result
 
     async def help(self, event: AstrMessageEvent):
         reminder = await self.service.score_sync_reminder_text(event.get_sender_id())

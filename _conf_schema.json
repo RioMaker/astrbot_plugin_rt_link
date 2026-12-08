@@ -77,9 +77,9 @@
             "default": false
           },
           "target": {
-            "description": "目标 OneBot QQ 群会话",
+            "description": "目标 QQ 群号",
             "type": "string",
-            "hint": "填写 平台ID:GroupMessage:群号，例如 qq:GroupMessage:123456789。",
+            "hint": "直接填写群号，例如 123456789。也可在 RTLink 账号管理的配置页按群名选择。",
             "default": ""
           },
           "server": {

@@ -19,6 +19,9 @@
 .leaderboard-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
 .leaderboard-plan .leaderboard-actions{justify-content:space-between;margin-bottom:12px}
 .leaderboard-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(172px,100%),1fr));align-items:start;gap:12px}
+.leaderboard-fields label{min-width:0;grid-template-columns:minmax(0,1fr)}
+.leaderboard-target select{text-overflow:ellipsis}
+#leaderboard-settings-help code{white-space:nowrap}
 @media(min-width:650px){.leaderboard-target{grid-column:span 2}}
 @media(max-width:760px){.sync-settings-form{padding:18px}}
 .user-identity .name,.origin-entry{display:block;min-width:7rem;max-width:15rem;white-space:normal;overflow-wrap:anywhere}

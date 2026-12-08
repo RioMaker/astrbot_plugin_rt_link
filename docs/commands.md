@@ -20,6 +20,7 @@ QQ 指令以 `/rtlink` 开头。发送 `/rtlink help` 可查看带绑定截图�
 | `/rtlink update` | 立即从当前来源同步成绩，有可评级成绩时计算 Rating，评分输入有变化时记录快照 | `/rtlink update` |
 | `/rtlink profile` | 查看个人画像，包括 Rating 环、评价和皇冠统计、配置概览、BEST 20 与最多 8 首提升建议。优先使用有效缓存 | `/rtlink profile` |
 | `/rtlink progress` | 全部 18 种配置 × 7 个 BPM 档的当前评分/理论满分、样本与同版本历史 | `/rtlink progress` |
+| `/rtlink 进步榜` | 在当前 QQ 群测试 RT 进步榜，定时发送暂停时也可用 | `/rtlink RT 进步榜` 或 `/rtlink RT进步榜` |
 | `/rtlink weakness` | 生成节奏型弱项图片：核心弱项排行、冷门配置观察、练习路径与参考谱面 | `/rtlink weakness` |
 | `/rtlink improve [评价] [难度]` / `/rtlink 提升 …` | 按分区查看升评价的判定和连打路线。省略评价时尝试常见评价的上一档，省略难度时同时查看鬼和里魔王 | `/rtlink improve 金雅`、`/rtlink 提升 紫雅 鬼` |
 | `/rtlink <评价> [难度]` | 上一条的简写，可以省略 `improve`。参数顺序不限；纯数字按「先评价、后难度」解析（`/rtlink 5 5` = 评价金雅 + 里谱面） | `/rtlink 金雅`、`/rtlink 紫雅 鬼`、`/rtlink 极 里` |

@@ -534,6 +534,7 @@ def test_dashboard_auth_no_store_and_unload(system):
             "/rt_link/admin/action",
             "/rt_link/admin/settings",
             "/rt_link/admin/settings/save",
+            "/rt_link/admin/groups",
             "/rt_link/admin/queries",
             "/rt_link/admin/queries/history",
             "/rt_link/admin/queries/change",
@@ -541,6 +542,25 @@ def test_dashboard_auth_no_store_and_unload(system):
         ]
         users = routes[0][1]
         assert (await users())[2] == {"Cache-Control": "no-store"}
+        groups = routes[5][1]
+        assert (await groups())[0]["items"] == []
+
+        async def call(action, **params):
+            assert action == "get_group_list"
+            return {"data": [
+                {"group_id": 12345, "group_name": " 太鼓群 ", "private": "secret"},
+                {"group_id": 12345}, {"group_id": "bad"}, None,
+            ]}
+
+        adapter = SimpleNamespace(
+            meta=lambda: SimpleNamespace(id="qq", name="aiocqhttp"),
+            get_client=lambda: SimpleNamespace(call_action=call),
+        )
+        api.plugin.context.platform_manager = SimpleNamespace(get_insts=lambda: [adapter])
+        assert await groups() == ({
+            "items": [{"group_id": "12345", "group_name": "太鼓群", "platform_id": "qq"}],
+            "multiple": False, "complete": True,
+        }, 200, {"Cache-Control": "no-store"})
         web.request.username = None
         assert all([(await route[1]())[1] == 401 for route in routes])
         web.request.username = "admin"
@@ -770,6 +790,8 @@ def test_dashboard_leaderboard_plan_updates_refresh_running_schedule(system, tmp
             assert publisher._task is first
             for invalid in (
                 "plans",
+                [plan | {"target": "0"}],
+                [plan | {"target": "123abc"}],
                 [plan | {"target": "", "enabled": True}],
                 [plan | {"target": 123456789}],
                 [plan | {"days": 366}],
@@ -806,6 +828,8 @@ def test_dashboard_leaderboard_plan_updates_refresh_running_schedule(system, tmp
             assert (await post([changed], enabled=False))[1] == 200
             assert second.done() and publisher._task is None
             assert config.saved[key] == response[key][:1]
+            assert (await post([plan | {"target": " 123456789 "}]))[1] == 200
+            assert config.saved[key][0]["target"] == "123456789"
             assert (await post([]))[1] == 200
             assert config.saved[key] == [] and publisher._task is None
         finally:
@@ -860,7 +884,7 @@ def test_plugin_wires_persistent_stores_and_routes_and_cleans_up(tmp_path, monke
         assert star.admin_api is not None
         await star.service.known_store.save({"user": {"kinoko": {"player_id": "123"}}})
         assert "known_accounts" in star._kv
-        assert len(context.registered_web_apis) == 9
+        assert len(context.registered_web_apis) == 10
         await star.terminate()
         assert not context.registered_web_apis
 

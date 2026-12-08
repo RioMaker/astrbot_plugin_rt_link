@@ -54,6 +54,14 @@ async function main() {
         onContext: (handler) => { window.setTestTheme = handler; },
         apiGet: async (endpoint, query = {}) => {
           if (endpoint === "admin/settings") return clone(settings);
+          if (endpoint === "admin/groups") {
+            if (window.groupsOffline) throw new Error("offline");
+            return { complete: true, multiple: true, items: [
+              { group_id: "99887766", group_name: "太鼓练习群", platform_id: "onebot" },
+              { group_id: "99887766", group_name: "太鼓练习群", platform_id: "qq2" },
+              { group_id: "22334455", group_name: rows[25].name, platform_id: "onebot" },
+            ] };
+          }
           if (endpoint === "admin/account") {
             const account = clone(query.owner_id ? rows.find((r) => r.owner_id === query.owner_id) : bot);
             if (window.holdNextAccountRead) {
@@ -271,7 +279,12 @@ async function main() {
     const planDay = firstPlan.locator('[name="month_day"]');
     await firstPlan.getByRole("switch", { name: "启用此计划" }).check();
     assert.equal(await target.evaluate((input) => input.checkValidity()), false);
-    await target.fill("onebot:GroupMessage:99887766");
+    const candidate = firstPlan.locator('[name="candidate"]');
+    await target.fill("99887766");
+    assert.equal(await target.evaluate((input) => input.checkValidity()), false);
+    await candidate.selectOption({ label: "太鼓练习群（99887766） · onebot" });
+    assert.equal(await target.inputValue(), "99887766");
+    assert.equal(await target.evaluate((input) => input.checkValidity()), true);
     await firstPlan.getByLabel("菌菌服务器").selectOption("jp");
     await firstPlan.getByLabel("统计最近多少天").fill("14");
     assert.equal(await planWeekday.isVisible(), true);
@@ -282,6 +295,12 @@ async function main() {
     await firstPlan.getByLabel("发送时间（北京时间）").fill("21:35");
     await addPlan.click();
     const secondPlan = page.getByRole("group", { name: "发送计划 2" });
+    await page.evaluate(() => { window.groupsOffline = true; });
+    await page.getByRole("button", { name: "刷新群列表" }).click();
+    await page.locator("#groups-notice.error").waitFor();
+    assert.equal(await target.inputValue(), "99887766");
+    await secondPlan.locator('[name="target"]').fill("123456789");
+    await page.evaluate(() => { window.groupsOffline = false; });
     await secondPlan.getByLabel("发送频率").selectOption("monthly");
     await secondPlan.locator('[name="month_day"]').fill("32");
     await secondPlan.getByLabel("发送频率").selectOption("daily");
@@ -293,7 +312,10 @@ async function main() {
     assert.equal(await leaderboard.isChecked(), false);
     assert.equal(await limit.inputValue(), "0");
     assert.equal(await monthDay.inputValue(), "31");
-    assert.equal(await target.inputValue(), "onebot:GroupMessage:99887766");
+    assert.equal(await target.inputValue(), "99887766");
+    assert.equal(await candidate.locator("option:checked").textContent(), "太鼓练习群（99887766） · onebot");
+    assert.equal(await secondPlan.locator('[name="target"]').inputValue(), "123456789");
+    assert.equal(await page.evaluate(() => Boolean(window.injected)), false);
     assert.equal(await firstPlan.getByLabel("菌菌服务器").inputValue(), "jp");
     assert.equal(await firstPlan.getByLabel("统计最近多少天").inputValue(), "14");
     assert.equal(await firstPlan.getByLabel("发送时间（北京时间）").inputValue(), "21:35");
