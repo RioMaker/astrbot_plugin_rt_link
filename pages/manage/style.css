@@ -13,6 +13,13 @@
 .sync-settings-form button{justify-self:start}
 .settings-status{overflow-wrap:anywhere}
 .settings-status.error{color:var(--danger)}
+.leaderboard-plans{display:grid;gap:16px}
+.leaderboard-plan{min-inline-size:0;margin:0;padding:12px 16px 16px;border:1px solid var(--line);border-radius:10px}
+.leaderboard-plan legend{color:var(--ink);font-size:14px;font-weight:650;padding:0 6px}
+.leaderboard-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.leaderboard-plan .leaderboard-actions{justify-content:space-between;margin-bottom:12px}
+.leaderboard-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(172px,100%),1fr));align-items:start;gap:12px}
+@media(min-width:650px){.leaderboard-target{grid-column:span 2}}
 @media(max-width:760px){.sync-settings-form{padding:18px}}
 .user-identity .name,.origin-entry{display:block;min-width:7rem;max-width:15rem;white-space:normal;overflow-wrap:anywhere}
 .origin-entry+.origin-entry{margin-top:6px}

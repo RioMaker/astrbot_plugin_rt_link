@@ -23,6 +23,8 @@ const syncMonthDay = $("auto-sync-month-day");
 const saveSyncSettings = $("save-sync-settings");
 const leaderboardEnabled = $("leaderboard-enabled");
 const saveLeaderboardSettings = $("save-leaderboard-settings");
+const leaderboardPlans = $("leaderboard-plans");
+const addLeaderboardPlan = $("add-leaderboard-plan");
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 function date(value) { const d = new Date(value); return value && !Number.isNaN(d.getTime()) ? dateFormat.format(d) : "尚未同步"; }
 function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
@@ -236,6 +238,34 @@ async function mutate(account, source, action, credentials = {}) {
   }
 }
 
+function appendLeaderboardPlan(values = {}) {
+  const plan = $("leaderboard-plan-template").content.firstElementChild.cloneNode(true);
+  for (const field of plan.elements) {
+    if (!Object.hasOwn(values, field.name)) continue;
+    if (field.type === "checkbox") field.checked = values[field.name] === true;
+    else field.value = values[field.name];
+  }
+  leaderboardPlans.append(plan);
+  return plan;
+}
+
+function readLeaderboardPlans() {
+  return Array.from(leaderboardPlans.children, ({ elements }) => {
+    const monthDay = elements.month_day.valueAsNumber;
+    return {
+      __template_key: elements.__template_key.value,
+      enabled: elements.enabled.checked,
+      target: elements.target.value.trim(),
+      server: elements.server.value,
+      days: elements.days.valueAsNumber,
+      frequency: elements.frequency.value,
+      time: elements.time.value,
+      weekday: elements.weekday.value || "周一",
+      month_day: Number.isInteger(monthDay) && monthDay >= 1 && monthDay <= 31 ? monthDay : 1,
+    };
+  });
+}
+
 function updateSettingsControls() {
   const disabled = state.settingsBusy || !state.settingsReady;
   const weekly = syncFrequency.value === "weekly";
@@ -244,9 +274,20 @@ function updateSettingsControls() {
   $("sync-month-day-field").hidden = !monthly;
   syncWeekday.disabled = disabled || !weekly;
   syncMonthDay.disabled = disabled || !monthly;
-  for (const field of [settingsLimit, saveSettings, syncEnabled, syncFrequency, syncTime, saveSyncSettings, leaderboardEnabled, saveLeaderboardSettings]) {
+  for (const field of [settingsLimit, saveSettings, syncEnabled, syncFrequency, syncTime, saveSyncSettings, leaderboardEnabled, saveLeaderboardSettings, addLeaderboardPlan]) {
     field.disabled = disabled;
   }
+  $("leaderboard-empty").hidden = !state.settingsReady || leaderboardPlans.childElementCount > 0;
+  Array.from(leaderboardPlans.children).forEach((plan, index) => {
+    const fields = plan.elements;
+    const weekly = fields.frequency.value === "weekly";
+    const monthly = fields.frequency.value === "monthly";
+    plan.firstElementChild.textContent = `发送计划 ${index + 1}`;
+    plan.disabled = disabled;
+    fields.target.required = fields.enabled.checked;
+    fields.weekday.closest("label").hidden = fields.weekday.disabled = !weekly;
+    fields.month_day.closest("label").hidden = fields.month_day.disabled = !monthly;
+  });
 }
 
 async function syncSettings(section) {
@@ -275,7 +316,10 @@ async function syncSettings(section) {
       auto_sync_weekday: syncWeekday.value || "周一",
       auto_sync_month_day: Number.isInteger(monthDay) && monthDay >= 1 && monthDay <= 31 ? monthDay : 1,
     },
-    leaderboard: { leaderboard_enabled: leaderboardEnabled.checked },
+    leaderboard: {
+      leaderboard_enabled: leaderboardEnabled.checked,
+      leaderboard_schedules: readLeaderboardPlans(),
+    },
   }[section];
   state.settingsBusy = true;
   updateSettingsControls();
@@ -294,14 +338,16 @@ async function syncSettings(section) {
     }
     if (!section || section === "leaderboard") {
       leaderboardEnabled.checked = result.leaderboard_enabled === true;
+      leaderboardPlans.replaceChildren();
+      result.leaderboard_schedules.forEach(appendLeaderboardPlan);
     }
     state.settingsReady = true;
     const message = {
       ai: "已保存，新查询将使用这个上限。",
       sync: syncEnabled.checked ? "已保存，自动同步计划已更新。" : "已保存，自动同步已关闭。",
       leaderboard: leaderboardEnabled.checked
-        ? "已保存，已启用定时榜单。"
-        : "已保存，已暂停所有定时榜单。",
+        ? "已保存，榜单计划已更新。"
+        : "已保存，定时发榜已暂停。",
     }[section];
     notice(message || "", false, id);
   } catch (error) {
@@ -342,6 +388,21 @@ $("sync-settings-form").onsubmit = (event) => {
 $("leaderboard-settings-form").onsubmit = (event) => {
   event.preventDefault();
   void syncSettings("leaderboard");
+};
+addLeaderboardPlan.onclick = () => {
+  const plan = appendLeaderboardPlan();
+  updateSettingsControls();
+  plan.elements.target.focus();
+};
+leaderboardPlans.onchange = updateSettingsControls;
+leaderboardPlans.onclick = (event) => {
+  const remove = event.target.closest("[data-remove-plan]");
+  if (!remove) return;
+  const plan = remove.closest("fieldset");
+  const next = plan.nextElementSibling || plan.previousElementSibling;
+  plan.remove();
+  updateSettingsControls();
+  (next?.querySelector("[data-remove-plan]") || addLeaderboardPlan).focus();
 };
 $("filters").onsubmit = (event) => {
   event.preventDefault();

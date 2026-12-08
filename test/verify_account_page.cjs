@@ -45,6 +45,7 @@ async function main() {
         auto_sync_weekday: "周一",
         auto_sync_month_day: 1,
         leaderboard_enabled: true,
+        leaderboard_schedules: [],
       };
       window.audit = []; window.failNext = false;
       const clone = (data) => JSON.parse(JSON.stringify(data));
@@ -95,7 +96,12 @@ async function main() {
       function assertSettingsBody(data) {
         const keys = Object.keys(data).sort().join();
         if (keys === "ai_query_limit_per_message" && Number.isInteger(data.ai_query_limit_per_message)) return;
-        if (keys === "leaderboard_enabled" && typeof data.leaderboard_enabled === "boolean") return;
+        if (keys === "leaderboard_enabled,leaderboard_schedules" &&
+            typeof data.leaderboard_enabled === "boolean" &&
+            Array.isArray(data.leaderboard_schedules) &&
+            data.leaderboard_schedules.every((plan) => plan.__template_key === "progress" &&
+              typeof plan.enabled === "boolean" &&
+              Number.isInteger(plan.days) && Number.isInteger(plan.month_day))) return;
         if (keys === "auto_sync_enabled,auto_sync_frequency,auto_sync_month_day,auto_sync_time,auto_sync_weekday" &&
             typeof data.auto_sync_enabled === "boolean" && /^\d\d:\d\d$/.test(data.auto_sync_time) &&
             Number.isInteger(data.auto_sync_month_day) && data.auto_sync_weekday.startsWith("周")) return;
@@ -255,18 +261,55 @@ async function main() {
     assert.equal(await monthDay.inputValue(), "31");
     const leaderboard = page.getByRole("switch", { name: "启用定时榜单" });
     const saveLeaderboard = page.getByRole("button", { name: "保存榜单设置" });
+    const addPlan = page.getByRole("button", { name: "添加发送计划" });
     assert.equal(await leaderboard.isChecked(), true);
+    await addPlan.click();
+    const firstPlan = page.getByRole("group", { name: "发送计划 1" });
+    const target = firstPlan.locator('[name="target"]');
+    const planFrequency = firstPlan.getByLabel("发送频率");
+    const planWeekday = firstPlan.getByLabel("每周发送日");
+    const planDay = firstPlan.locator('[name="month_day"]');
+    await firstPlan.getByRole("switch", { name: "启用此计划" }).check();
+    assert.equal(await target.evaluate((input) => input.checkValidity()), false);
+    await target.fill("onebot:GroupMessage:99887766");
+    await firstPlan.getByLabel("菌菌服务器").selectOption("jp");
+    await firstPlan.getByLabel("统计最近多少天").fill("14");
+    assert.equal(await planWeekday.isVisible(), true);
+    await planWeekday.selectOption("周五");
+    await planFrequency.selectOption("monthly");
+    assert.equal(await planWeekday.isVisible(), false);
+    await planDay.fill("31");
+    await firstPlan.getByLabel("发送时间（北京时间）").fill("21:35");
+    await addPlan.click();
+    const secondPlan = page.getByRole("group", { name: "发送计划 2" });
+    await secondPlan.getByLabel("发送频率").selectOption("monthly");
+    await secondPlan.locator('[name="month_day"]').fill("32");
+    await secondPlan.getByLabel("发送频率").selectOption("daily");
     await leaderboard.uncheck();
     await saveLeaderboard.click();
-    await page.getByText("已保存，已暂停所有定时榜单。", { exact: true }).waitFor();
+    await page.getByText("已保存，定时发榜已暂停。", { exact: true }).waitFor();
     await page.getByRole("button", { name: "刷新配置", exact: true }).click();
     await page.waitForFunction(() => !document.getElementById("refresh").disabled);
     assert.equal(await leaderboard.isChecked(), false);
     assert.equal(await limit.inputValue(), "0");
     assert.equal(await monthDay.inputValue(), "31");
+    assert.equal(await target.inputValue(), "onebot:GroupMessage:99887766");
+    assert.equal(await firstPlan.getByLabel("菌菌服务器").inputValue(), "jp");
+    assert.equal(await firstPlan.getByLabel("统计最近多少天").inputValue(), "14");
+    assert.equal(await firstPlan.getByLabel("发送时间（北京时间）").inputValue(), "21:35");
+    assert.equal(await planFrequency.inputValue(), "monthly");
+    assert.equal(await planDay.inputValue(), "31");
+    assert.equal(await secondPlan.getByLabel("发送频率").inputValue(), "daily");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await page.screenshot({ path: path.join(output, "leaderboard-plans-mobile-dark.png"), fullPage: true });
+    await planFrequency.selectOption("weekly");
+    assert.equal(await planWeekday.inputValue(), "周五");
+    await secondPlan.getByRole("button", { name: "删除此计划" }).click();
     await leaderboard.check();
     await saveLeaderboard.click();
-    await page.getByText("已保存，已启用定时榜单。", { exact: true }).waitFor();
+    await page.getByText("已保存，榜单计划已更新。", { exact: true }).waitFor();
+    assert.equal(await page.locator(".leaderboard-plan").count(), 1);
+    assert.equal(await planFrequency.inputValue(), "weekly");
     assert.deepEqual(errors, []);
     console.log("PASS: account flows, query limit, auto-sync and leaderboard settings, mobile and dark theme.");
     console.log(`Screenshots: ${output}`);

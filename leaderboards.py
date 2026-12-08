@@ -12,12 +12,12 @@ import aiohttp
 
 if __package__:
     from .account_identity import _onebot_data
-    from .auto_sync import BEIJING, SyncSchedule
+    from .auto_sync import BEIJING, WEEKDAYS, SyncSchedule
     from .leaderboard_image import LIMIT, render_progress_leaderboard
     from .rating import MAX_PLAYER_RATING, RATING_ALGORITHM_VERSION
 else:
     from account_identity import _onebot_data
-    from auto_sync import BEIJING, SyncSchedule
+    from auto_sync import BEIJING, WEEKDAYS, SyncSchedule
     from leaderboard_image import LIMIT, render_progress_leaderboard
     from rating import MAX_PLAYER_RATING, RATING_ALGORITHM_VERSION
 
@@ -25,6 +25,17 @@ else:
 RENDERERS = {"progress": render_progress_leaderboard}
 MAX_AVATAR_BYTES = 256 * 1024
 LEADERBOARD_ENABLED_DEFAULT = True
+LEADERBOARD_PLAN_DEFAULTS = {
+    "__template_key": "progress",
+    "enabled": False,
+    "target": "",
+    "server": "cn",
+    "days": 7,
+    "frequency": "weekly",
+    "time": "20:00",
+    "weekday": "周一",
+    "month_day": 1,
+}
 
 
 @dataclass(frozen=True)
@@ -41,34 +52,65 @@ class LeaderboardSchedule:
         return f"{self.platform_id}:GroupMessage:{self.group_id}"
 
     @classmethod
-    def from_config(cls, config):
-        template = config.get("__template_key")
-        if template not in RENDERERS:
+    def from_config(cls, config, *, allow_empty_target=False):
+        config = LEADERBOARD_PLAN_DEFAULTS | config
+        template = config["__template_key"]
+        if not isinstance(template, str) or template not in RENDERERS:
             raise ValueError("请选择可用的榜单模板。")
-        target = str(config.get("target") or "").strip()
+        target = config["target"]
+        if not isinstance(target, str):
+            raise TypeError("目标群会话须为文本。")
+        target = target.strip()
         match = re.fullmatch(r"([^:\s]+):GroupMessage:([1-9][0-9]{0,18})", target)
-        if not match:
+        if not match and (target or not allow_empty_target):
             raise ValueError(
                 "目标须为 OneBot 群会话，格式为 平台ID:GroupMessage:群号。"
             )
-        days = config.get("days", 7)
+        platform_id, group_id = match.groups() if match else ("", "")
+        days = config["days"]
         if type(days) is not int or not 1 <= days <= 365:
             raise ValueError("统计天数须为 1 到 365 的整数。")
-        server = config.get("server", "cn")
+        server = config["server"]
         if server not in ("cn", "jp", "custom"):
             raise ValueError("请选择菌菌账号所在的服务器。")
         try:
             clock = SyncSchedule.from_config(
                 {
-                    "auto_sync_frequency": config.get("frequency", "weekly"),
-                    "auto_sync_time": config.get("time", "20:00"),
-                    "auto_sync_weekday": config.get("weekday", "周一"),
-                    "auto_sync_month_day": config.get("month_day", 1),
+                    "auto_sync_frequency": config["frequency"],
+                    "auto_sync_time": config["time"],
+                    "auto_sync_weekday": config["weekday"],
+                    "auto_sync_month_day": config["month_day"],
                 }
             )
         except ValueError as error:
             raise ValueError(str(error).replace("自动同步", "榜单发送")) from error
-        return cls(template, *match.groups(), server, days, clock)
+        return cls(template, platform_id, group_id, server, days, clock)
+
+
+def normalize_leaderboard_plans(plans):
+    if not isinstance(plans, list):
+        raise TypeError("榜单计划须为列表。")
+    normalized = []
+    for index, item in enumerate(plans, 1):
+        try:
+            if not isinstance(item, dict) or item.keys() - LEADERBOARD_PLAN_DEFAULTS.keys():
+                raise ValueError("计划字段无效。")
+            plan = LEADERBOARD_PLAN_DEFAULTS | item
+            if type(plan["enabled"]) is not bool:
+                raise ValueError("计划开关须为布尔值。")
+            schedule = LeaderboardSchedule.from_config(
+                plan, allow_empty_target=not plan["enabled"]
+            )
+            if plan["weekday"] not in WEEKDAYS:
+                raise ValueError("每周发送日须选择周一至周日。")
+            if type(plan["month_day"]) is not int or not 1 <= plan["month_day"] <= 31:
+                raise ValueError("每月发送日须为 1 到 31 的整数。")
+        except (ValueError, TypeError) as error:
+            raise ValueError(f"计划 {index}：{error}") from error
+        plan["target"] = schedule.origin if schedule.group_id else ""
+        plan["time"] = schedule.clock.at.strftime("%H:%M")
+        normalized.append(plan)
+    return normalized
 
 
 @dataclass(frozen=True)
@@ -202,35 +244,43 @@ class LeaderboardPublisher:
         self.logger = logger
         self._stop = asyncio.Event()
         self._task = None
+        self._schedules = {}
         self._lock = asyncio.Lock()
         self._closed = False
 
     async def apply_config(self, config):
         async with self._lock:
             while not self._closed:
-                if config.get("leaderboard_enabled", LEADERBOARD_ENABLED_DEFAULT) is True:
-                    if self._task is None:
-                        self._stop.clear()
-                        self._start(config)
+                schedules = self._configured_schedules(config)
+                if schedules == self._schedules:
                     return
-                if self._task is None:
-                    return
-                await self._stop_worker()
-                # Re-read the switch in case another save arrived while stopping.
+                if self._task is not None:
+                    await self._stop_worker()
+                    # Re-read the plans if another save arrived while stopping.
+                    continue
+                self._schedules = schedules
+                self._stop.clear()
+                self._task = asyncio.create_task(
+                    self._run(schedules), name="rtlink-leaderboards"
+                )
+                return
 
-    def _start(self, config):
+    def _configured_schedules(self, config):
         schedules = {}
-        for index, item in enumerate(config.get("leaderboard_schedules") or [], 1):
+        plans = config.get("leaderboard_schedules")
+        if (
+            config.get("leaderboard_enabled", LEADERBOARD_ENABLED_DEFAULT) is not True
+            or not isinstance(plans, list)
+        ):
+            return schedules
+        for index, item in enumerate(plans, 1):
             if not isinstance(item, dict) or item.get("enabled") is not True:
                 continue
             try:
                 schedules[LeaderboardSchedule.from_config(item)] = None
             except (ValueError, TypeError) as error:
                 self.logger.warning(f"rt_link：榜单计划 #{index} 未启用。{error}")
-        if schedules:
-            self._task = asyncio.create_task(
-                self._run(schedules), name="rtlink-leaderboards"
-            )
+        return schedules
 
     async def close(self):
         self._closed = True
@@ -242,6 +292,7 @@ class LeaderboardPublisher:
         if self._task is not None:
             await self._task
             self._task = None
+        self._schedules = {}
 
     async def _run(self, schedules):
         now = datetime.now(BEIJING)
@@ -287,6 +338,8 @@ class LeaderboardPublisher:
         if self._stop.is_set():
             return
         avatars = await _load_avatars(entries)
+        if self._stop.is_set():
+            return
         with TemporaryDirectory(prefix="leaderboard-", dir=self.data_dir) as folder:
             path = Path(folder) / "rt-progress.png"
             await asyncio.to_thread(

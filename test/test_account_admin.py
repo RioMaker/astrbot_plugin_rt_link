@@ -21,7 +21,7 @@ import main
 from account_admin import AccountAdmin, AdminAPI, AdminError
 from account_identity import BOT_OWNER_ID, BindingChat, QQFriendNicknames
 from api_client import KinokoAPIError
-from leaderboards import LeaderboardPublisher
+from leaderboards import LEADERBOARD_PLAN_DEFAULTS, LeaderboardPublisher
 from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA, MemoryBindingsStore
 from source_service import MultiSourceService
 from storage import load_charts
@@ -592,7 +592,7 @@ def test_dashboard_query_limit_reads_saves_and_applies_current_config(system):
         api, web, routes = make_web_api(router, config)
         read, save = routes[3][1], routes[4][1]
         assert await read() == (
-            {key: 2, "leaderboard_enabled": True, **AUTO_SYNC_DEFAULTS},
+            {key: 2, "leaderboard_enabled": True, "leaderboard_schedules": [], **AUTO_SYNC_DEFAULTS},
             200,
             {"Cache-Control": "no-store"},
         )
@@ -681,6 +681,7 @@ def test_dashboard_auto_sync_saves_and_replaces_running_schedule(system):
             assert (await read())[0] == {
                 "ai_query_limit_per_message": 4,
                 "leaderboard_enabled": True,
+                "leaderboard_schedules": [],
                 **disabled,
             }
         finally:
@@ -738,6 +739,77 @@ def test_dashboard_leaderboard_switch_pauses_and_resumes_saved_plans(system, tmp
             await publisher.close()
         await publisher.apply_config(config)
         assert publisher._task is None
+
+    asyncio.run(run())
+
+
+def test_dashboard_leaderboard_plan_updates_refresh_running_schedule(system, tmp_path):
+    async def run():
+        router, _, _, _ = system
+        target = "qq:GroupMessage:123456789"
+        plan = {"target": target, "enabled": True, "__template_key": "progress"}
+        key = "leaderboard_schedules"
+        config = DashboardConfig(leaderboard_schedules=[plan])
+        api, web, routes = make_web_api(router, config)
+        read, save = routes[3][1], routes[4][1]
+        publisher = LeaderboardPublisher(
+            api.plugin.context, router.services["kinoko"], tmp_path, mock.logger
+        )
+        api.plugin.leaderboards = publisher
+
+        async def post(plans, enabled=True):
+            web.request.raw = json.dumps({key: plans, "leaderboard_enabled": enabled}).encode()
+            return await save()
+
+        try:
+            await publisher.apply_config(config)
+            first = publisher._task
+            defaults = LEADERBOARD_PLAN_DEFAULTS | plan
+            assert (await read())[0][key] == [defaults]
+            assert (await post([plan]))[1] == 200
+            assert publisher._task is first
+            for invalid in (
+                "plans",
+                [plan | {"target": "", "enabled": True}],
+                [plan | {"target": 123456789}],
+                [plan | {"days": 366}],
+                [plan | {"time": "24:00"}],
+                [plan | {"frequency": "monthly", "month_day": 0}],
+            ):
+                assert (await post(invalid))[1] == 400
+                assert publisher._task is first and config[key] == [defaults]
+
+            changed = plan | {
+                "target": f" {target} ",
+                "frequency": "monthly",
+                "month_day": 31,
+                "time": " 21:15 ",
+                "days": 30,
+            }
+            draft = {"enabled": False, "frequency": "daily"}
+            config.fail = True
+            assert (await post([changed, draft]))[1] == 500
+            assert publisher._task is first and config[key] == [defaults]
+            config.fail = False
+            response, status, _ = await post([changed, draft])
+            assert status == 200 and first.done()
+            second = publisher._task
+            (active,) = publisher._schedules
+            assert active.origin == target and active.days == 30
+            assert active.clock.month_day == 31 and active.clock.at.strftime("%H:%M") == "21:15"
+            assert response[key] == [
+                defaults | changed | {"target": target, "time": "21:15"},
+                LEADERBOARD_PLAN_DEFAULTS | draft,
+            ]
+            assert (await read())[0][key] == config.saved[key] == response[key]
+
+            assert (await post([changed], enabled=False))[1] == 200
+            assert second.done() and publisher._task is None
+            assert config.saved[key] == response[key][:1]
+            assert (await post([]))[1] == 200
+            assert config.saved[key] == [] and publisher._task is None
+        finally:
+            await publisher.close()
 
     asyncio.run(run())
 

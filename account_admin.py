@@ -10,14 +10,22 @@ from functools import wraps
 if __package__:
     from .account_identity import BOT_NAME, BOT_OWNER_ID, QQFriendNicknames
     from .auto_sync import AUTO_SYNC_DEFAULTS, WEEKDAYS, SyncSchedule
-    from .leaderboards import LEADERBOARD_ENABLED_DEFAULT
+    from .leaderboards import (
+        LEADERBOARD_ENABLED_DEFAULT,
+        LEADERBOARD_PLAN_DEFAULTS,
+        normalize_leaderboard_plans,
+    )
     from .registered_queries import ACTIONS, EXAMPLES, PARAMETERS, QueryError
     from .service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
     from .source_service import SOURCE_NAMES
 else:
     from account_identity import BOT_NAME, BOT_OWNER_ID, QQFriendNicknames
     from auto_sync import AUTO_SYNC_DEFAULTS, WEEKDAYS, SyncSchedule
-    from leaderboards import LEADERBOARD_ENABLED_DEFAULT
+    from leaderboards import (
+        LEADERBOARD_ENABLED_DEFAULT,
+        LEADERBOARD_PLAN_DEFAULTS,
+        normalize_leaderboard_plans,
+    )
     from registered_queries import ACTIONS, EXAMPLES, PARAMETERS, QueryError
     from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
     from source_service import SOURCE_NAMES
@@ -416,11 +424,22 @@ class AdminAPI:
 
     async def settings(self):
         config = self.plugin.cfg
+        plans = config.get("leaderboard_schedules")
+        if not isinstance(plans, list):
+            plans = []
         return {
             "ai_query_limit_per_message": self.plugin.ai_query_limit_per_message,
             "leaderboard_enabled": (
                 config.get("leaderboard_enabled", LEADERBOARD_ENABLED_DEFAULT) is True
             ),
+            "leaderboard_schedules": [
+                {
+                    key: plan.get(key, default)
+                    for key, default in LEADERBOARD_PLAN_DEFAULTS.items()
+                }
+                for plan in plans
+                if isinstance(plan, dict)
+            ],
             **{
                 key: config.get(key, default)
                 for key, default in AUTO_SYNC_DEFAULTS.items()
@@ -428,10 +447,13 @@ class AdminAPI:
         }
 
     async def save_settings(self):
-        data = await self._json_body()
+        data = await self._json_body(max_size=64 * 1024)
         key = "ai_query_limit_per_message"
         update_schedule = data.keys() == AUTO_SYNC_DEFAULTS.keys()
-        update_leaderboard = data.keys() == {"leaderboard_enabled"}
+        update_leaderboard = data.keys() in (
+            {"leaderboard_enabled"},
+            {"leaderboard_enabled", "leaderboard_schedules"},
+        )
         if update_schedule:
             if type(data["auto_sync_enabled"]) is not bool:
                 raise AdminError("自动同步开关须为布尔值。")
@@ -448,6 +470,13 @@ class AdminAPI:
         elif update_leaderboard:
             if type(data["leaderboard_enabled"]) is not bool:
                 raise AdminError("定时榜单开关须为布尔值。")
+            if "leaderboard_schedules" in data:
+                try:
+                    data["leaderboard_schedules"] = normalize_leaderboard_plans(
+                        data["leaderboard_schedules"]
+                    )
+                except (TypeError, ValueError) as error:
+                    raise AdminError(str(error)) from error
         elif data.keys() == {key}:
             limit = data[key]
             if type(limit) is not int or limit < 0:

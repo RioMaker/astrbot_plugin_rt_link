@@ -78,10 +78,58 @@
           <label class="sync-toggle">
             <input id="leaderboard-enabled" type="checkbox" role="switch" disabled aria-describedby="leaderboard-settings-help">启用定时榜单
           </label>
-          <p id="leaderboard-settings-help" class="muted">关闭时暂停所有定时榜单。发送计划可在 AstrBot 插件配置中设置。</p>
-          <button id="save-leaderboard-settings" type="submit" disabled>保存榜单设置</button>
+          <p id="leaderboard-settings-help" class="muted">总开关关闭时暂停发榜，仍可编辑各群的发送计划。</p>
+          <div id="leaderboard-plans" class="leaderboard-plans"></div>
+          <p id="leaderboard-empty" class="muted" hidden>还没有发送计划。</p>
+          <div class="leaderboard-actions">
+            <button id="add-leaderboard-plan" type="button" class="secondary" disabled>添加发送计划</button>
+            <button id="save-leaderboard-settings" type="submit" disabled>保存榜单设置</button>
+          </div>
           <p id="leaderboard-settings-notice" class="muted settings-status" role="status" hidden></p>
         </form>
+        <template id="leaderboard-plan-template">
+          <fieldset class="leaderboard-plan">
+            <legend></legend>
+            <div class="leaderboard-actions">
+              <label class="sync-toggle"><input name="enabled" type="checkbox" role="switch">启用此计划</label>
+              <button type="button" class="secondary" data-remove-plan>删除此计划</button>
+            </div>
+            <div class="leaderboard-fields">
+              <label>榜单模板
+                <select name="__template_key" required><option value="progress">RT 进步榜</option></select>
+              </label>
+              <label class="leaderboard-target">目标群会话
+                <input name="target" type="text" placeholder="qq:GroupMessage:123456789">
+                <small>填写平台 ID、GroupMessage 和 QQ 群号，以冒号隔开。</small>
+              </label>
+              <label>菌菌服务器
+                <select name="server" required>
+                  <option value="cn">国服</option><option value="jp">日服</option><option value="custom">自定义</option>
+                </select>
+              </label>
+              <label>统计最近多少天
+                <input name="days" type="number" min="1" max="365" step="1" value="7" required>
+              </label>
+              <label>发送频率
+                <select name="frequency" required>
+                  <option value="daily">每天</option><option value="weekly" selected>每周</option><option value="monthly">每月</option>
+                </select>
+              </label>
+              <label>发送时间（北京时间）
+                <input name="time" type="time" value="20:00" required>
+              </label>
+              <label hidden>每周发送日
+                <select name="weekday" required>
+                  <option>周一</option><option>周二</option><option>周三</option><option>周四</option><option>周五</option><option>周六</option><option>周日</option>
+                </select>
+              </label>
+              <label hidden>每月发送日
+                <input name="month_day" type="number" min="1" max="31" step="1" value="1" required>
+                <small>当月天数不足时于月末发送。</small>
+              </label>
+            </div>
+          </fieldset>
+        </template>
       </section>
       <section class="panel" aria-labelledby="ai-settings-title">
         <div class="section-title"><h2 id="ai-settings-title">AI 查询设置</h2></div>
