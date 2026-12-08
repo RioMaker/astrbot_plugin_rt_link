@@ -113,6 +113,8 @@ python -m pytest -q
 
 自动化测试使用模拟接口。另可执行 `python test_api.py hiroba` 验证本机真实菌菌接口，需本地 `apikey.key`，会生成响应快照。请妥善保存凭据和快照。
 
-成绩图由 Pillow 在插件进程中生成，随插件提供中文字体。每次生成使用新文件名，同个用户、同种图片保留最近 3 张。实力报告为 1440 × 2720 PNG；Profile 高度随内容变化。画像内容及难度素材见 [Profile 说明](docs/profile-v7.md)。
+成绩表会保留最近一次有变化的整组升降标记。重复发送 `/rtlink` 或定时同步时，成绩没变就继续显示原来的标记。下次有新变化时，整组替换。图顶显示最近同步时间，变化列表显示检测到变化的时间，均为北京时间。
+
+成绩图由 Pillow 在插件进程中生成，随插件提供中文字体。每次生成使用新文件名，同个用户、同种图片保留最近 3 张。实力报告为 1440 × 2720 PNG。Profile 高度随内容变化。画像内容及难度素材见 [Profile 说明](docs/profile-v7.md)。
 
 静态数据的入口在 `resource/`，构建脚本在 `scripts/`。如维护公开资源，可分别运行 `scripts/build_charts.py`、`scripts/build_dan_courses.py` 和 `scripts/build_score_rank.py`；源文件及参数见 [数据维护记录](docs/data-refresh-2026-10-14.md)、[段位原表](DAN_I_DOJO_2022_2026.md)和[评价资料构建说明](docs/score-rank.md)。

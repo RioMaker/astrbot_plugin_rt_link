@@ -149,10 +149,23 @@ def test_consecutive_sync_cache_restart_failure_and_identity(tmp_path, source):
                 db.get_rating_cache("qq")["profileSyncChanges"]
                 == raised["profileSyncChanges"]
             )
+            # Upgrade from a version that kept badges only in the image cache.
+            legacy = db.kv_get(f"profile_values:qq:{source}")
+            legacy.pop("profileSyncChanges")
+            db.kv_set(f"profile_values:qq:{source}", legacy)
+            assert (await svc.force_update("qq"))[0]
+            assert db.get_rating_cache("qq")["profileSyncChanges"] == raised["profileSyncChanges"]
+            db._conn.execute("DELETE FROM rating_cache")
+            db._conn.commit()
+            _, _, repeated = await svc._sync("qq")
+            assert repeated["profileSyncChanges"] == raised["profileSyncChanges"]
+            assert repeated["profileSyncChanges"]["changedAt"] == raised["profileSyncedAt"]
+            assert repeated["profileSyncedAt"] != raised["profileSyncedAt"]
             score -= 5000
             ok, error, lowered = await svc._sync("qq")
             assert ok, error
             assert lowered["profileSyncChanges"]["items"][0]["delta"] == -5000
+            assert lowered["profileSyncChanges"]["changedAt"] == lowered["profileSyncedAt"]
             # Returning to a previously seen state must still compare with the last sync.
             score += 5000
             _, _, returned = await svc._sync("qq")
@@ -166,7 +179,7 @@ def test_consecutive_sync_cache_restart_failure_and_identity(tmp_path, source):
             )
             fail = False
             _, _, unchanged = await svc._sync("qq")
-            assert unchanged["profileSyncChanges"]["items"] == []
+            assert unchanged["profileSyncChanges"] == returned["profileSyncChanges"]
             saved_score = score
             score = None
             _, _, missing = await svc._sync("qq")
@@ -211,13 +224,15 @@ def test_consecutive_sync_cache_restart_failure_and_identity(tmp_path, source):
             assert decreased["records"][0]["aiConstant"] == old_constant
             assert decreased["profileSyncChanges"]["items"][0]["ratingDelta"] < 0
             _, _, stable = await svc._sync("qq")
-            assert stable["profileSyncChanges"]["items"] == []
+            assert stable["profileSyncChanges"] == decreased["profileSyncChanges"]
             # A different identity must never inherit deltas from old current rows.
             db._conn.execute("UPDATE scores SET game_player_id='other', server='jp'")
             db._conn.commit()
             score += 1
             _, _, isolated = await svc._sync("qq")
             assert isolated["profileSyncChanges"]["baseline"] is False
+            assert isolated["profileSyncChanges"]["items"] == []
+            assert "changedAt" not in isolated["profileSyncChanges"]
         finally:
             db.close()
 
@@ -235,6 +250,7 @@ def test_render_all_changes_and_best20_markers(tmp_path, monkeypatch):
         return original(d, value, *args, **kwargs)
 
     monkeypatch.setattr(profile_image, "txt", capture)
+    monkeypatch.setattr(profile_image.theme, "txt", capture)
     rows = [
         {
             "id": i,
@@ -262,11 +278,18 @@ def test_render_all_changes_and_best20_markers(tmp_path, monkeypatch):
     data = {
         "records": rows,
         "summary": {"rating": 10},
-        "profileSyncChanges": {"baseline": True, "source": "kinoko", "items": changes},
+        "profileSyncedAt": "2026-12-08T03:00:00+00:00",
+        "profileSyncChanges": {
+            "baseline": True, "source": "kinoko", "items": changes,
+            "changedAt": "2026-12-07T23:00:00+00:00",
+        },
     }
     before = copy.deepcopy(data)
     path = render_profile_image(data, tmp_path / "changes.png")
     assert data == before
+    assert "最近一次成绩变化" in texts
+    assert any("kinoko · 2026.12.08 07:00" in t for t in texts)
+    assert "已同步 2026.12.08 11:00" in texts
     assert texts.count("↑ +10,000") == 21  # All 11 changes plus 10 BEST20 cards.
     assert texts.count("↓ -10,000") == 21
     with Image.open(path) as im:

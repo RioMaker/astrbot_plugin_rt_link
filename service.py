@@ -657,7 +657,10 @@ class ScoreService:
             previous_profile = await asyncio.to_thread(
                 self.db.kv_get, f"profile_values:{qq}:{source}", None
             )
-            if previous_profile is None or 'profileSummary' not in previous_profile:
+            # Older per-source baselines kept the last visible changes only in the image cache.
+            if not previous_profile or not {"profileSummary", "profileSyncChanges"}.issubset(
+                previous_profile
+            ):
                 cached_profile = await asyncio.to_thread(self.db.get_rating_cache, qq)
                 if (
                     cached_profile is not None

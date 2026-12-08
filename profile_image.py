@@ -584,10 +584,18 @@ class ProfileRenderer:
         new = sum(r["delta"] is None for r in items)
         ratings = sum(bool(r.get("ratingDelta")) for r in items)
         source = changes.get("source", "")
+        if changes.get("changedAt"):
+            try:
+                changed_at = datetime.fromisoformat(changes["changedAt"])
+            except (TypeError, ValueError):
+                pass
+            else:
+                local_time = changed_at.astimezone(timezone(timedelta(hours=8)))
+                source = f"{source} · {local_time:%Y.%m.%d %H:%M}"
         theme.section(
             ImageDraw.Draw(im),
             "03 / SYNC CHANGES",
-            "本次同步变化",
+            "最近一次成绩变化",
             y,
             f"{source} · 分数 ↑ {up} / ↓ {down} · Rating {ratings} 首 · 新收录 {new} 首",
         )
@@ -595,13 +603,13 @@ class ProfileRenderer:
         if not items:
             d = ImageDraw.Draw(im)
             box(d, 70, top, 1300, 72)
-            note = "与上次同步相比，最高分与玩家 Rating 无变化。"
+            note = "暂无单曲最高分或单曲 Rating 变化。"
             if not changes["baseline"]:
-                note = "首次同步已建立成绩与玩家 Rating 基线，下次同步将显示升降。"
+                note = "首次同步已建立成绩与玩家 Rating 基线，有变化时将显示升降。"
             elif changes.get("ratingModelChanged"):
-                note = "Rating 算法已升级，本次重建基线；最高分继续与上次同步比较。"
+                note = "Rating 算法已升级，已重建评级基线。最高分继续与上次同步比较。"
             elif not changes.get("ratingBaseline"):
-                note = "最高分无变化；玩家 Rating 基线已建立，下次同步将显示变化。"
+                note = "最高分无变化。玩家 Rating 基线已建立，有变化时将显示升降。"
             txt(d, note, 94, top + 24, 22, MUTED)
         yy = top
         for start in range(0, len(items), 2):
@@ -789,7 +797,7 @@ class ProfileRenderer:
         self.overview(im)
         galaxy(im, build_report_data(self.analysis))
         d = ImageDraw.Draw(im)
-        txt(d, "角标 +/- 为本次同步变化；“中位差”为相对七维中位数。", 70, 1250, 19, MUTED)
+        txt(d, "角标 +/- 显示最近一次成绩变化。“中位差”表示与七维中位数的差距。", 70, 1250, 19, MUTED)
         theme.section(
             d, "02 / CONFIGURATIONS", "配置评分概览", 1296, "7 个速度档 · 6 种常用配置"
         )
@@ -800,7 +808,7 @@ class ProfileRenderer:
             "04 / BEST 20" if changes is not None else "03 / BEST 20",
             "综合评分最佳 20 谱面",
             best_heading,
-            "按单谱 Rating 排序 · 定数固定 · 箭头为分数 / 玩家 Rating 同步差值",
+            "按单谱 Rating 排序 · 定数固定 · 箭头显示最近一次分数 / Rating 变化",
         )
         self.best20(im, best_y)
         theme.section(

@@ -226,6 +226,17 @@ def visible_metric_delta(before, after):
     return delta if delta else None
 
 
+def _same_configuration_version(a, b):
+    return (
+        a.get("available")
+        and b.get("available")
+        and all(
+            b.get(key) is not None and a.get(key) == b.get(key)
+            for key in ("version", "resourceHash", "algorithmVersion")
+        )
+    )
+
+
 def profile_metric_deltas(previous, current):
     old, new = profile_metric_snapshot(previous), profile_metric_snapshot(current)
     result = {
@@ -247,14 +258,7 @@ def profile_metric_deltas(previous, current):
             if delta is not None:
                 result["abilities"][key] = delta
     a, b = old["configurations"], new["configurations"]
-    if (
-        a.get("available")
-        and b.get("available")
-        and all(
-            b.get(key) is not None and a.get(key) == b.get(key)
-            for key in ("version", "resourceHash", "algorithmVersion")
-        )
-    ):
+    if _same_configuration_version(a, b):
         for key, score in b["cells"].items():
             delta = visible_metric_delta(a["cells"].get(key), score)
             if delta is not None:
@@ -262,7 +266,53 @@ def profile_metric_deltas(previous, current):
     return result
 
 
+def _has_changes(changes):
+    return bool(changes.get("items") or any((changes.get("metricDeltas") or {}).values()))
+
+
 def add_profile_rating_changes(changes, previous, current, previous_scores=None):
+    """Keep one batch of visible changes while advancing the comparison baseline."""
+    changes = _compare_profile(changes, previous, current, previous_scores)
+    if _has_changes(changes):
+        if current.get("profileSyncedAt"):
+            changes["changedAt"] = current["profileSyncedAt"]
+        return changes
+    if not changes["ratingBaseline"]:
+        return changes
+
+    last = previous.get("profileSyncChanges") or {}
+    if not _has_changes(last):
+        return changes
+
+    # Missing scores and a fallback source's older rated snapshot can produce
+    # no comparable delta. Never put an outdated score back on the image.
+    def bests(profile):
+        return {
+            (row["id"], row["level"]): row.get("highScore")
+            for row in profile.get("profileScoreRows", [])
+        }
+
+    if bests(previous) != bests(current):
+        return changes
+    changes["items"] = copy.deepcopy(last.get("items", []))
+    if last.get("metricDeltas"):
+        metrics = copy.deepcopy(last["metricDeltas"])
+        old = profile_metric_snapshot(previous)
+        new = profile_metric_snapshot(current)
+        if not _same_configuration_version(old["configurations"], new["configurations"]):
+            metrics["configurations"] = {}
+        metrics["abilities"] = {
+            key: value for key, value in metrics.get("abilities", {}).items()
+            if new["abilities"].get(key, {}).get("charts", 0) >= 3
+        }
+        changes["metricDeltas"] = metrics
+    changed_at = last.get("changedAt") or previous.get("profileSyncedAt")
+    if changed_at and _has_changes(changes):
+        changes["changedAt"] = changed_at
+    return changes
+
+
+def _compare_profile(changes, previous, current, previous_scores):
     """Compare player and aggregate scores under one isolated algorithm baseline."""
     changes = copy.deepcopy(changes)
     same_identity = (
@@ -352,6 +402,7 @@ def profile_rating_baseline(analysis):
     return {
         "meta": {key: analysis["meta"].get(key) for key in ("playerId", "server")},
         "profileSource": analysis["profileSource"],
+        "profileSyncChanges": analysis.get("profileSyncChanges"),
         "ratingAlgorithmVersion": analysis.get("ratingAlgorithmVersion"),
         "profileScoreRows": analysis["profileScoreRows"],
         "records": [{key: r.get(key) for key in fields} for r in analysis["records"]],

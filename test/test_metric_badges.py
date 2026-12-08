@@ -118,6 +118,46 @@ def test_metric_deltas_have_correct_sign_and_ignore_new_samples():
     }
 
 
+def test_repeat_preserves_one_batch_until_an_overview_only_change():
+    _, new, changes = updated()
+    new["profileSyncedAt"] = "2026-12-08T01:00:00+00:00"
+    query = {"baseline": True, "items": []}
+    repeat = add_profile_rating_changes(query, new, new)
+    assert repeat["items"] == changes["items"]
+    assert repeat["metricDeltas"] == changes["metricDeltas"]
+    assert repeat["changedAt"] == new["profileSyncedAt"]
+    new["profileSyncChanges"] = repeat
+    baseline = profile_rating_baseline(new)
+    current = copy.deepcopy(new)
+    current["profileSyncedAt"] = "2026-12-08T02:00:00+00:00"
+    current["profileScoreRows"][0]["bestScoreRank"] = 7
+    latest = add_profile_rating_changes(query, baseline, current)
+    assert latest["items"] == []
+    assert latest["changedAt"] == current["profileSyncedAt"]
+    assert latest["metricDeltas"] == {
+        "overview": {"rank:8": -1, "rank:7": 1},
+        "rating": None, "abilities": {}, "configurations": {},
+    }
+    current["profileSyncChanges"] = latest
+    assert add_profile_rating_changes(query, profile_rating_baseline(current), current) == latest
+
+
+def test_retained_changes_respect_identity_version_and_sample_limits():
+    _, new, changes = updated()
+    baseline = profile_rating_baseline(new)
+    query = {"baseline": True, "items": []}
+    for field in ("profileSource", "ratingAlgorithmVersion"):
+        isolated = add_profile_rating_changes(query, baseline, {**new, field: "other"})
+        assert isolated["items"] == [] and "metricDeltas" not in isolated
+    new["profileConfigurations"]["resourceHash"] = "other"
+    new["featureAbility"]["families"][0]["charts"] = 2
+    repeat = add_profile_rating_changes(query, baseline, new)
+    assert repeat["metricDeltas"]["configurations"] == {}
+    assert FAMILIES[0] not in repeat["metricDeltas"]["abilities"]
+    assert repeat["items"] == changes["items"]
+    assert changes["metricDeltas"]["configurations"]
+
+
 def test_overview_counts_deduplicate_difficulties_and_keep_exclusive_crowns():
     rows = [
         {"id": 1, "level": 4, "highScore": 100, "bestScoreRank": 5, "clearCount": 1},
