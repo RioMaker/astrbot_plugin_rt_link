@@ -83,9 +83,9 @@
             "default": false
           },
           "target": {
-            "description": "目标 QQ 群号",
+            "description": "群聊白名单",
             "type": "string",
-            "hint": "直接填写群号，例如 123456789。也可在 RTLink 账号管理的配置页按群名选择。",
+            "hint": "多个 QQ 群号用空格分隔。也可在 RTLink 账号管理的配置页批量勾选。启用计划时至少选择一个群。",
             "default": ""
           },
           "server": {

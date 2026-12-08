@@ -242,24 +242,142 @@ async function mutate(account, source, action, credentials = {}) {
   }
 }
 
-function matchGroup(plan) {
-  const { target, candidate } = plan.elements;
-  const matches = state.groups.filter(g => g.group_id === target.value &&
-    (!plan.dataset.platform || g.platform_id === plan.dataset.platform));
-  const canMatch = plan.dataset.platform || !state.multiplePlatforms || state.groupsComplete;
-  candidate.selectedIndex = canMatch && matches.length === 1 ? state.groups.indexOf(matches[0]) + 1 : 0;
-  target.setCustomValidity(matches.length > 1 ? "多个平台加入了这个群，请从已有群中选择发送平台。" : "");
+function groupChecks(plan) {
+  return Array.from(plan.querySelectorAll(".group-list input"));
 }
 
-function fillGroups(plan) {
-  const select = plan.elements.candidate;
-  select.replaceChildren(new Option("手动填写群号", ""));
-  for (const group of state.groups) {
-    const platform = state.multiplePlatforms ? ` · ${group.platform_id}` : "";
-    select.add(new Option(`${group.group_name || "未命名群"}（${group.group_id}）${platform}`, group.group_id));
+function selectedGroups(plan) {
+  return groupChecks(plan).filter(input => input.checked).map(input => input.value);
+}
+
+function groupNumber(origin) {
+  return origin.split(":").at(-1);
+}
+
+function manualGroups(plan) {
+  return plan.elements.target.value.split(/[\s,，]+/).filter(Boolean);
+}
+
+function updateGroupPicker(plan) {
+  const { search, target, enabled } = plan.elements;
+  const filter = search.value.trim().toLowerCase();
+  const checks = groupChecks(plan);
+  const selected = checks.filter(input => input.checked);
+  let visible = 0;
+  for (const input of checks) {
+    input.parentElement.hidden = !input.parentElement.textContent.toLowerCase().includes(filter);
+    if (!input.parentElement.hidden) visible++;
   }
-  select.disabled = !state.groups.length;
-  matchGroup(plan);
+  plan.querySelector("[data-count]").textContent = `已选 ${selected.length} 个群`;
+  plan.querySelector("[data-empty]").hidden = visible > 0;
+  plan.querySelector("[data-select]").disabled = !checks.some(input =>
+    !input.parentElement.hidden && !input.checked && !input.dataset.duplicate);
+  plan.querySelector("[data-clear]").disabled = !selected.some(input => !input.parentElement.hidden);
+  const ids = manualGroups(plan);
+  let error = "";
+  if (ids.some(id => !/^[1-9][0-9]{0,18}$/.test(id))) {
+    error = "请填写正确的 QQ 群号，多个群号用空格分隔。";
+  } else if (ids.some(id => state.groups.filter(g => g.group_id === id).length > 1) ||
+             selected.some(input => input.dataset.duplicate && !input.value.includes(":"))) {
+    error = "无法确定发送平台，请在白名单中勾选对应平台的群聊。";
+  } else if (enabled.checked && !selected.length && !ids.length) {
+    error = "请至少勾选一个群或填写群号。";
+  }
+  target.setCustomValidity(error);
+}
+
+function fillGroups(plan, selected = selectedGroups(plan)) {
+  const list = plan.querySelector(".group-list");
+  list.replaceChildren();
+  const counts = new Map();
+  for (const { group_id: id } of state.groups) counts.set(id, (counts.get(id) || 0) + 1);
+  const remaining = new Set(selected);
+  const choices = new Map();
+  const selectedRows = document.createDocumentFragment();
+  function add(origin, name, platform, checked) {
+    const id = groupNumber(origin);
+    const label = el("label");
+    const input = el("input");
+    input.type = "checkbox";
+    input.value = origin;
+    input.checked = checked;
+    // Previously saved platforms may be absent from a partial refresh.
+    if (choices.has(id)) {
+      choices.get(id).dataset.duplicate = input.dataset.duplicate = "true";
+    }
+    choices.set(id, input);
+    const caption = el("span", "", name);
+    caption.append(el("small", "", platform ? `${id} · ${platform}` : id));
+    label.append(input, caption);
+    (checked ? selectedRows : list).append(label);
+  }
+  for (const group of state.groups) {
+    const { platform_id: platform, group_id: id, group_name: name } = group;
+    const origin = `${platform}:GroupMessage:${id}`;
+    const bare = remaining.has(id) && counts.get(id) === 1 &&
+      (!state.multiplePlatforms || state.groupsComplete);
+    const value = bare ? id : origin;
+    add(value, name || "未命名群", platform, remaining.delete(value));
+  }
+  // A partial or failed refresh must never discard saved groups or their platform.
+  for (const origin of remaining) {
+    const platform = origin.includes(":") ? origin.split(":")[0] : "";
+    add(origin, platform ? "已保存的群" : "手填群号", platform, true);
+  }
+  list.prepend(selectedRows);
+  list.scrollTop = 0;
+  updateGroupPicker(plan);
+}
+
+function initGroupPicker(plan, initial) {
+  const { target, search } = plan.elements;
+  fillGroups(plan, String(initial).trim().split(/\s+/).filter(Boolean));
+  target.oninput = () => updateGroupPicker(plan);
+  search.oninput = () => {
+    updateGroupPicker(plan);
+    plan.querySelector(".group-list").scrollTop = 0;
+  };
+  search.onkeydown = event => { if (event.key === "Enter") event.preventDefault(); };
+  plan.querySelector(".group-list").onchange = ({ target: changed }) => {
+    if (changed.checked) {
+      target.value = manualGroups(plan).filter(id => id !== groupNumber(changed.value)).join(" ");
+      for (const input of groupChecks(plan)) {
+        if (input !== changed && groupNumber(input.value) === groupNumber(changed.value)) {
+          input.checked = false;
+        }
+      }
+    }
+    updateGroupPicker(plan);
+  };
+  function selectVisible(checked) {
+    for (const input of groupChecks(plan)) {
+      if (!input.parentElement.hidden && !(checked && input.dataset.duplicate)) input.checked = checked;
+    }
+    updateGroupPicker(plan);
+  }
+  plan.querySelector("[data-select]").onclick = () => selectVisible(true);
+  plan.querySelector("[data-clear]").onclick = () => selectVisible(false);
+  function addManual() {
+    if (!target.reportValidity() || !manualGroups(plan).length) return;
+    const selected = planTargets(plan);
+    target.value = search.value = "";
+    fillGroups(plan, selected);
+  }
+  plan.querySelector("[data-add]").onclick = addManual;
+  target.onkeydown = event => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      addManual();
+    }
+  };
+}
+
+function planTargets(plan) {
+  const groups = new Map(selectedGroups(plan).map(origin => [groupNumber(origin), origin]));
+  for (const id of manualGroups(plan)) {
+    if (!groups.has(id)) groups.set(id, id);
+  }
+  return Array.from(groups.values());
 }
 
 async function loadGroups() {
@@ -287,41 +405,23 @@ async function loadGroups() {
 function appendLeaderboardPlan(values = {}) {
   const plan = $("leaderboard-plan-template").content.firstElementChild.cloneNode(true);
   for (const field of plan.elements) {
-    if (!Object.hasOwn(values, field.name)) continue;
+    if (field.name === "target" || !Object.hasOwn(values, field.name)) continue;
     if (field.type === "checkbox") field.checked = values[field.name] === true;
     else field.value = values[field.name];
   }
-  const { target, candidate } = plan.elements;
-  target.value = target.value.trim();
-  const legacy = /^([^:\s]+):GroupMessage:([1-9][0-9]{0,18})$/.exec(target.value);
-  if (legacy) {
-    plan.dataset.platform = legacy[1];
-    target.value = legacy[2];
-  }
-  target.oninput = () => {
-    delete plan.dataset.platform;
-    matchGroup(plan);
-  };
-  candidate.onchange = () => {
-    const group = state.groups[candidate.selectedIndex - 1];
-    plan.dataset.platform = group && state.multiplePlatforms ? group.platform_id : "";
-    target.value = group?.group_id || "";
-    target.setCustomValidity("");
-    if (!group) target.focus();
-  };
-  fillGroups(plan);
+  initGroupPicker(plan, values.target || "");
   leaderboardPlans.append(plan);
   return plan;
 }
 
 function readLeaderboardPlans() {
-  return Array.from(leaderboardPlans.children, ({ elements, dataset }) => {
+  return Array.from(leaderboardPlans.children, plan => {
+    const { elements } = plan;
     const monthDay = elements.month_day.valueAsNumber;
-    const group = elements.target.value.trim();
     return {
       __template_key: elements.__template_key.value,
       enabled: elements.enabled.checked,
-      target: group && dataset.platform ? `${dataset.platform}:GroupMessage:${group}` : group,
+      target: planTargets(plan).join(" "),
       server: elements.server.value,
       days: elements.days.valueAsNumber,
       frequency: elements.frequency.value,
@@ -350,7 +450,7 @@ function updateSettingsControls() {
     const monthly = fields.frequency.value === "monthly";
     plan.firstElementChild.textContent = `发送计划 ${index + 1}`;
     plan.disabled = disabled;
-    fields.target.required = fields.enabled.checked;
+    updateGroupPicker(plan);
     fields.weekday.closest("label").hidden = fields.weekday.disabled = !weekly;
     fields.month_day.closest("label").hidden = fields.month_day.disabled = !monthly;
   });
@@ -463,9 +563,11 @@ addLeaderboardPlan.onclick = () => {
   if (!progressDays.reportValidity()) return;
   const plan = appendLeaderboardPlan({ days: progressDays.valueAsNumber });
   updateSettingsControls();
-  plan.elements.target.focus();
+  plan.elements.search.focus();
 };
-leaderboardPlans.onchange = updateSettingsControls;
+leaderboardPlans.onchange = event => {
+  if (["enabled", "frequency"].includes(event.target.name)) updateSettingsControls();
+};
 leaderboardPlans.onclick = (event) => {
   const remove = event.target.closest("[data-remove-plan]");
   if (!remove) return;

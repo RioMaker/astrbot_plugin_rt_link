@@ -799,6 +799,8 @@ def test_dashboard_leaderboard_plan_updates_refresh_running_schedule(system, tmp
                 "plans",
                 [plan | {"target": "0"}],
                 [plan | {"target": "123abc"}],
+                [plan | {"target": "123 0"}],
+                [plan | {"target": f"{target} other:GroupMessage:123456789"}],
                 [plan | {"target": "", "enabled": True}],
                 [plan | {"target": 123456789}],
                 [plan | {"days": 366}],
@@ -837,6 +839,14 @@ def test_dashboard_leaderboard_plan_updates_refresh_running_schedule(system, tmp
             assert config.saved[key] == response[key][:1]
             assert (await post([plan | {"target": " 123456789 "}]))[1] == 200
             assert config.saved[key][0]["target"] == "123456789"
+            multi = plan | {"target": f"  {target}  777  888 777 ", "days": 28}
+            assert (await post([multi]))[1] == 200
+            assert (await read())[0][key][0]["target"] == f"{target} 777 888"
+            assert [(s.origin, s.days) for s in publisher._schedules] == [
+                (target, 28), ("777", 28), ("888", 28)
+            ]
+            assert (await post([plan]))[1] == 200
+            assert [s.origin for s in publisher._schedules] == [target]
             assert (await post([]))[1] == 200
             assert config.saved[key] == [] and publisher._task is None
             data = {key: [], "leaderboard_enabled": False}

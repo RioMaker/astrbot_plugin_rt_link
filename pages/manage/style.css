@@ -21,9 +21,17 @@
 .leaderboard-plan .leaderboard-actions{justify-content:space-between;margin-bottom:12px}
 .leaderboard-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(172px,100%),1fr));align-items:start;gap:12px}
 .leaderboard-fields label{min-width:0;grid-template-columns:minmax(0,1fr)}
-.leaderboard-target select{text-overflow:ellipsis}
+.group-picker{display:grid;gap:10px;margin-top:16px;padding-top:14px;border-top:1px solid var(--line);font-size:14px;grid-template-columns:minmax(0,1fr)}
+.group-heading,.group-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.group-tools input{flex:1 1 230px}
+.group-tools button{font-size:13px;padding:9px 12px}
+.group-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(238px,100%),1fr));gap:6px;max-height:246px;overflow:auto;padding:3px}
+.group-list:empty{display:none}
+.group-list label{display:flex;align-items:center;gap:10px;padding:9px 10px;background:var(--soft);border-radius:8px;border:1px solid transparent;cursor:pointer;color:inherit;font-size:13px;overflow-wrap:anywhere}
+.group-list label:has(:checked){border-color:var(--accent);background:var(--tint)}
+.group-list input{flex:none;width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.group-list small{display:block;font-weight:400;margin-top:3px}
 #leaderboard-settings-help code{white-space:nowrap}
-@media(min-width:650px){.leaderboard-target{grid-column:span 2}}
 @media(max-width:760px){.sync-settings-form{padding:18px}}
 .user-identity .name,.origin-entry{display:block;min-width:7rem;max-width:15rem;white-space:normal;overflow-wrap:anywhere}
 .origin-entry+.origin-entry{margin-top:6px}

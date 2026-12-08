@@ -99,6 +99,22 @@ class LeaderboardSchedule:
         return cls(template, platform_id, group_id, server, days, clock)
 
 
+def plan_schedules(plan, *, allow_empty_target=False):
+    """Expand a space-separated whitelist, preserving legacy single-group targets."""
+    target = plan.get("target", "")
+    if not isinstance(target, str):
+        raise TypeError("目标群号须为文本。")
+    groups = {}
+    for origin in target.split() or [""]:
+        schedule = LeaderboardSchedule.from_config(
+            plan | {"target": origin}, allow_empty_target=allow_empty_target
+        )
+        previous = groups.setdefault(schedule.group_id, schedule)
+        if previous.platform_id != schedule.platform_id:
+            raise ValueError(f"群 {schedule.group_id} 只能选择一个发送平台。")
+    return groups
+
+
 def normalize_leaderboard_plans(plans):
     if not isinstance(plans, list):
         raise TypeError("榜单计划须为列表。")
@@ -110,7 +126,7 @@ def normalize_leaderboard_plans(plans):
             plan = LEADERBOARD_PLAN_DEFAULTS | item
             if type(plan["enabled"]) is not bool:
                 raise ValueError("计划开关须为布尔值。")
-            schedule = LeaderboardSchedule.from_config(
+            groups = plan_schedules(
                 plan, allow_empty_target=not plan["enabled"]
             )
             if plan["weekday"] not in WEEKDAYS:
@@ -119,8 +135,8 @@ def normalize_leaderboard_plans(plans):
                 raise ValueError("每月发送日须为 1 到 31 的整数。")
         except (ValueError, TypeError) as error:
             raise ValueError(f"计划 {index}：{error}") from error
-        plan["target"] = schedule.origin if schedule.group_id else ""
-        plan["time"] = schedule.clock.at.strftime("%H:%M")
+        plan["target"] = " ".join(item.origin for item in groups.values())
+        plan["time"] = next(iter(groups.values())).clock.at.strftime("%H:%M")
         normalized.append(plan)
     return normalized
 
@@ -244,15 +260,21 @@ async def leaderboard_groups(context):
     }
 
 
-async def _resolve_target(context, schedule):
+async def _resolve_target(context, schedule, *, directory=None):
     if schedule.platform_id:
         return schedule
     adapters = _onebot_adapters(context)
     if len(adapters) == 1:
         return replace(schedule, platform_id=next(iter(adapters)))
-    groups, complete = await _group_list(adapters)
-    matches = [platform for platform, group in groups if group == schedule.group_id]
-    if not complete or len(matches) != 1:
+    if directory is None:
+        directory = {}
+    if not directory:
+        groups, complete = await _group_list(adapters)
+        directory["complete"] = complete
+        for platform, group in groups:
+            directory.setdefault(group, []).append(platform)
+    matches = directory.get(schedule.group_id, [])
+    if not directory["complete"] or len(matches) != 1:
         raise ValueError("无法唯一确定发送平台，请从已有群中选择。")
     return replace(schedule, platform_id=matches[0])
 
@@ -353,7 +375,7 @@ class LeaderboardPublisher:
             if not isinstance(item, dict) or item.get("enabled") is not True:
                 continue
             try:
-                schedules[LeaderboardSchedule.from_config(item)] = None
+                schedules.update(dict.fromkeys(plan_schedules(item).values()))
             except (ValueError, TypeError) as error:
                 self.logger.warning(f"rt_link：榜单计划 #{index} 未启用。{error}")
         return schedules
@@ -385,15 +407,28 @@ class LeaderboardPublisher:
                 except asyncio.TimeoutError:
                     continue
                 return
+            batch = [item for item, at in due.items() if at == scheduled_at]
+            await self._publish_batch(batch, scheduled_at)
+            after = max(scheduled_at, datetime.now(BEIJING))
+            for item in batch:
+                due[item] = item.clock.next_run(after)
+
+    async def _publish_batch(self, batch, scheduled_at):
+        directory = {}
+        attempted = set()
+        for schedule in batch:
+            if self._stop.is_set():
+                return
             try:
-                await self._publish(schedule, scheduled_at)
-            except Exception as error:  # noqa: BLE001 -- one failed group must not stop the other plans
+                resolved = await _resolve_target(self.context, schedule, directory=directory)
+                if resolved in attempted or self._stop.is_set():
+                    continue
+                attempted.add(resolved)
+                await self._publish(resolved, scheduled_at)
+            except Exception as error:  # noqa: BLE001 -- isolate group failures
                 self.logger.warning(
                     f"rt_link：定时榜单发送失败（{schedule.origin}，{type(error).__name__}）。"
                 )
-            due[schedule] = schedule.clock.next_run(
-                max(scheduled_at, datetime.now(BEIJING))
-            )
 
     async def preview(self, config, platform, group):
         """Render for the requesting group, even when the timer is paused."""
@@ -405,12 +440,12 @@ class LeaderboardPublisher:
             if not isinstance(item, dict):
                 continue
             try:
-                candidate = LeaderboardSchedule.from_config(item)
+                candidate = plan_schedules(item).get(group)
             except (ValueError, TypeError):
                 continue
             if (
-                candidate.template == "progress"
-                and candidate.group_id == group
+                candidate is not None
+                and candidate.template == "progress"
                 and candidate.platform_id in ("", platform)
             ):
                 if item.get("enabled") is True:
@@ -453,7 +488,6 @@ class LeaderboardPublisher:
     async def _publish(self, schedule, end):
         from astrbot.api.event import MessageChain
 
-        schedule = await _resolve_target(self.context, schedule)
         with TemporaryDirectory(prefix="leaderboard-", dir=self.data_dir) as folder:
             path = Path(folder) / "rt-progress.png"
             await self._render(schedule, end, path, scheduled=True)

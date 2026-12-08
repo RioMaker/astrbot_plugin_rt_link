@@ -220,6 +220,45 @@ def test_configured_schedule_sends_png_and_cleans_up(tmp_path, monkeypatch, targ
     asyncio.run(run())
 
 
+def test_whitelist_isolates_failures_and_resolves_once_per_batch(tmp_path, monkeypatch):
+    async def run():
+        lookups, sent, warnings = [], [], []
+
+        async def group_list(adapters):
+            lookups.append(adapters)
+            return {
+                ("qq-adapter", "123456789"): "甲",
+                ("other", "222"): "乙",
+                ("other", "333"): "丙",
+                ("qq-adapter", "333"): "丙",
+                ("other", "444"): "未选择",
+            }, True
+
+        async def publish(schedule, end):
+            sent.append((schedule.origin, schedule.days, end))
+            if schedule.origin == TARGET:
+                raise RuntimeError("send failed")
+
+        publisher = boards.LeaderboardPublisher(
+            None, None, tmp_path, SimpleNamespace(warning=warnings.append)
+        )
+        monkeypatch.setattr(boards, "_group_list", group_list)
+        monkeypatch.setattr(publisher, "_publish", publish)
+        plan = {"enabled": True, "target": "123456789 333 222 222", "days": 30}
+        config = {"leaderboard_schedules": [
+            plan, plan | {"target": TARGET}, plan | {"target": "444", "enabled": False}
+        ]}
+        schedules = publisher._configured_schedules(config)
+        await publisher._publish_batch(schedules, END)
+        assert len(lookups) == 1 and len(warnings) == 2
+        assert sent == [(TARGET, 30, END), ("other:GroupMessage:222", 30, END)]
+        publisher._stop.set()
+        await publisher._publish_batch(schedules, END)
+        assert len(sent) == 2
+
+    asyncio.run(run())
+
+
 def test_bare_group_requires_a_unique_platform():
     def adapter(platform, groups):
         async def call(action, **params):
@@ -269,7 +308,7 @@ def test_group_command_renders_only_here_even_when_paused(tmp_path, monkeypatch)
             "leaderboard_enabled": False,
             "leaderboard_schedules": [
                 {"target": "other:GroupMessage:123456789", "days": 2, "enabled": True},
-                {"target": "123456789", "days": 14, "server": "jp", "enabled": True},
+                {"target": "111 123456789", "days": 14, "server": "jp", "enabled": True},
             ],
         }
         plugin = main.RTLinkPlugin(context, config)

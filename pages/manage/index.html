@@ -106,12 +106,6 @@
               <label>榜单模板
                 <select name="__template_key" required><option value="progress">RT 进步榜</option></select>
               </label>
-              <label class="leaderboard-target">已有群
-                <select name="candidate"></select>
-              </label>
-              <label>目标群号
-                <input name="target" type="text" inputmode="numeric" pattern="[1-9][0-9]{0,18}" title="请填写纯数字 QQ 群号" placeholder="选择已有群或直接填群号">
-              </label>
               <label>菌菌服务器
                 <select name="server" required>
                   <option value="cn">国服</option><option value="jp">日服</option><option value="custom">自定义</option>
@@ -137,6 +131,24 @@
                 <input name="month_day" type="number" min="1" max="31" step="1" value="1" required>
                 <small>当月天数不足时于月末发送。</small>
               </label>
+            </div>
+            <div class="group-picker">
+              <div class="group-heading">
+                <strong>群聊白名单</strong>
+                <span class="chip" data-count aria-live="polite"></span>
+              </div>
+              <p class="muted">只向勾选的群发送，各群独立排名。多平台重复的群请单独勾选一个平台。</p>
+              <div class="group-tools">
+                <input type="search" name="search" aria-label="筛选群聊" placeholder="搜索群名、群号或平台">
+                <button type="button" class="secondary" data-select>全选筛选结果</button>
+                <button type="button" class="secondary" data-clear>取消勾选当前结果</button>
+              </div>
+              <div class="group-list"></div>
+              <p class="muted" data-empty hidden>没有匹配的群聊，可在下方手动添加。</p>
+              <div class="group-tools">
+                <input name="target" type="text" aria-label="手动添加群号" placeholder="手填群号，多个用空格分隔">
+                <button type="button" class="secondary" data-add>添加群号</button>
+              </div>
             </div>
           </fieldset>
         </template>
