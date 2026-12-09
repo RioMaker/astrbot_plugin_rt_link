@@ -1,6 +1,6 @@
 # 用户与可可子账号管理
 
-v0.22.0 新增 AstrBot 插件管理页。更新插件后重载，在插件详情中打开「用户与可可子账号管理」。页面需要支持 Plugin Pages 与 `astrbot.api.web` 的 AstrBot；旧宿主仍可使用原有聊天命令。
+v0.22.0 新增 AstrBot 插件管理页。更新插件后重载，从 WebUI 侧栏打开「RTLink」。页面需要支持 Plugin Pages 与 `astrbot.api.web` 的 AstrBot；旧宿主仍可使用原有聊天命令。
 
 ## 绑定可可子的账号
 

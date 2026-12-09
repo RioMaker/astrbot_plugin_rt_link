@@ -1,0 +1,13 @@
+{
+  "pages": {
+    "manage": {
+      "title": "RTLink"
+    },
+    "queries": {
+      "title": "RTLink · 查询管理"
+    },
+    "query-debug": {
+      "title": "RTLink · 查询调试"
+    }
+  }
+}
