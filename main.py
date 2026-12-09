@@ -93,7 +93,7 @@ else:
 PLUGIN_NAME = "rt_link"
 PLUGIN_AUTHOR = "Rio"
 PLUGIN_DESC = "太鼓达人成绩查询、AI v2 Rating 与菌菌 / Sakura 账号管理"
-PLUGIN_VERSION = "v0.23.8"
+PLUGIN_VERSION = "v0.23.9"
 
 DEFAULT_AI_QUERY_LIMIT = 2
 REGISTERED_QUERY_TOOL = "query_rtlink_registered"
@@ -374,7 +374,9 @@ class RTLinkPlugin(Star):
             return
         try:
             if args.startswith("#") and args[1:].isdecimal():
-                gif = await self.service.medals.cached_animation(args[1:])
+                gif = await self.service.medals.player_animation(
+                    args[1:], event.get_sender_id()
+                )
                 from astrbot.api.message_components import Image
 
                 yield event.chain_result([Image.fromBytes(gif)])

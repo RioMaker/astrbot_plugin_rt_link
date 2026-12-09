@@ -121,6 +121,11 @@ def test_cached_animation_survives_restart_and_tracks_its_medal(system, monkeypa
         await asyncio.gather(medals.manage(enable), medals.manage(enable))
         assert renders == [("event", "gold_toss")]
         assert await medals.cached_animation("2") == b"event"
+        assert set(await owned(router)) == {"bound"}
+        with pytest.raises(MedalError, match="还没有获得"):
+            await medals.player_animation("2", "qq")
+        await medals.manage({"action": "grant", "id": key})
+        assert await medals.player_animation("2", "qq") == b"event"
         update = {**create, "action": "update", "id": key, "name": "冬日祭"}
         with pytest.raises(OSError, match="render failed"):
             await medals.manage({**update, "icon": "rating"})
@@ -138,6 +143,7 @@ def test_cached_animation_survives_restart_and_tracks_its_medal(system, monkeypa
             "gold_toss",
         )
         assert await medals.cached_animation("2") == b"sync"
+        assert await medals.player_animation("2", "qq") == b"sync"
         await medals.manage({**enable, "template": ""})
         with pytest.raises(MedalError, match="尚未配置"):
             await medals.cached_animation("2")

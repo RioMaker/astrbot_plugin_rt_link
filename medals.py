@@ -20,6 +20,7 @@ else:
 _KINDS = ("bound", "rating", "sync", "event")
 _FIELDS = {"name", "description", "kind", "threshold", "icon", "enabled"}
 _LEGACY_FLIP = "gold_flip"
+_OWNERSHIP_REQUIRED = "你还没有获得这枚勋章，无法播放动画。"
 _LOG = logging.getLogger(__name__)
 
 
@@ -325,20 +326,30 @@ class MedalService:
     async def catalog(self):
         return await asyncio.to_thread(self._read) if self.db is not None else []
 
-    def _read_animation(self, number):
+    def _read_animation(self, number, owner):
         with self.db.transaction() as conn:
             row = conn.execute(
-                "SELECT m.name, a.gif FROM medal_animations a "
-                "JOIN medals m ON a.medal_id=m.id WHERE a.number=?",
-                (number,),
+                """
+                SELECT m.name, award.owner_id IS NOT NULL AS owned,
+                       CASE WHEN :owner IS NULL OR award.owner_id IS NOT NULL
+                            THEN a.gif END AS gif
+                FROM medal_animations a
+                JOIN medals m ON a.medal_id=m.id
+                LEFT JOIN medal_awards award
+                    ON award.medal_id=m.id AND award.owner_id=:owner
+                WHERE a.number=:number
+                """,
+                {"number": number, "owner": owner},
             ).fetchone()
         if row is None:
             raise MedalError(f"没有编号为 #{number} 的勋章。")
+        if owner is not None and not row["owned"]:
+            raise MedalError(_OWNERSHIP_REQUIRED)
         if row["gif"] is None:
             raise MedalError(f"「{row['name']}」尚未配置动画。")
         return row["gif"]
 
-    async def cached_animation(self, number):
+    async def cached_animation(self, number, *, owner=None):
         if (
             not isinstance(number, str)
             or not re.fullmatch(r"[1-9][0-9]{0,18}", number)
@@ -347,7 +358,12 @@ class MedalService:
             raise MedalError("播放编号无效。请使用 /勋章 #1 这样的格式。")
         if self.db is None:
             raise MedalError("勋章数据库暂不可用。")
-        return await asyncio.to_thread(self._read_animation, int(number))
+        return await asyncio.to_thread(self._read_animation, int(number), owner)
+
+    async def player_animation(self, number, owner):
+        if not owner or owner == BOT_OWNER_ID:
+            raise MedalError(_OWNERSHIP_REQUIRED)
+        return await self.cached_animation(number, owner=owner)
 
     async def owned(self, owner):
         if self.db is None or not owner or owner == BOT_OWNER_ID:

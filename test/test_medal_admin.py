@@ -108,9 +108,10 @@ def test_dashboard_saves_the_gif_used_by_both_chat_commands(dashboard, monkeypat
         router, request, handlers = dashboard
         plugin = object.__new__(main.RTLinkPlugin)
         plugin.service = router
+        await router.medals.backfill()
 
-        async def play(message, private=False):
-            event = mock.AstrMessageEvent("unbound", private, False, message)
+        async def play(message, private=False, *, owner="qq"):
+            event = mock.AstrMessageEvent(owner, private, False, message)
             event.chain_result = lambda chain: chain[0]
             handler = (
                 plugin.rtlink if message.startswith("/rtlink") else plugin.medals_cmd
@@ -145,10 +146,21 @@ def test_dashboard_saves_the_gif_used_by_both_chat_commands(dashboard, monkeypat
             assert image.convert("RGB").tobytes() != front
         assert await play("/勋章 #1") == gif
         assert await play("/rtlink 勋章 ＃１", private=True) == gif
-        assert await play("/勋章 #1") == gif
+        denied = "你还没有获得这枚勋章，无法播放动画。"
+        assert await play("/勋章 #1", owner="unbound") == denied
+        assert await play("/rtlink 勋章 #1", private=True, owner="unbound") == denied
         assert "没有编号" in await play("/勋章 #999")
         assert "编号无效" in await play("/勋章 #0")
         assert "编号无效" in await play("/勋章 #9999999999999999999")
+        assert (await router.unbind("qq"))[0]
+        assert await play("/勋章 #1") == gif
+
+        request.query = {}
+        request.raw = b'{"action":"revoke","id":"bound"}'
+        assert (await handlers["medals/change"]())[1] == 200
+        assert await play("/勋章 #1") == denied
+        request.query = {"number": "1"}
+        assert (await handlers["medals/animation"]())[0] == data
 
     asyncio.run(run())
 
