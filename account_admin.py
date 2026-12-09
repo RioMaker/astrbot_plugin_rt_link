@@ -1,6 +1,7 @@
 """Credential-free account projections and authenticated Dashboard management."""
 
 import asyncio
+import base64
 import json
 import math
 import re
@@ -18,7 +19,7 @@ if __package__:
         leaderboard_groups,
         normalize_leaderboard_plans,
     )
-    from .medal_art import art_choices
+    from .medal_art import animation_choices, art_choices
     from .medals import MedalError
     from .registered_queries import ACTIONS, EXAMPLES, PARAMETERS, QueryError
     from .service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
@@ -34,7 +35,7 @@ else:
         leaderboard_groups,
         normalize_leaderboard_plans,
     )
-    from medal_art import art_choices
+    from medal_art import animation_choices, art_choices
     from medals import MedalError
     from registered_queries import ACTIONS, EXAMPLES, PARAMETERS, QueryError
     from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
@@ -363,12 +364,16 @@ class AdminAPI:
             ("queries/run", self.run_query, "POST"),
             ("medals", self.medals, "GET"),
             ("medals/change", self.change_medal, "POST"),
+            ("medals/animation", self.medal_animation, "GET"),
         ):
             section = endpoint.partition("/")[0]
             wrapped = self.guard(
                 handler,
                 administrator=section in {"queries", "medals"},
-                query_keys={"id"} if endpoint == "queries/history" else set(),
+                query_keys={
+                    "queries/history": {"id"},
+                    "medals/animation": {"number"},
+                }.get(endpoint, ()),
             )
             title = {
                 "queries": "RTLink 查询管理",
@@ -467,7 +472,20 @@ class AdminAPI:
 
     async def medals(self):
         items = await self.plugin.service.medals.catalog()
-        return {"items": items, "arts": await asyncio.to_thread(art_choices)}
+        return {
+            "items": items,
+            "arts": await asyncio.to_thread(art_choices),
+            "animation_templates": animation_choices(),
+        }
+
+    async def medal_animation(self):
+        try:
+            gif = await self.plugin.service.medals.cached_animation(
+                self.web.request.query.get("number")
+            )
+        except MedalError as error:
+            raise AdminError(str(error)) from error
+        return {"image": "data:image/gif;base64," + base64.b64encode(gif).decode("ascii")}
 
     async def change_medal(self):
         data = await self._json_body()
@@ -482,6 +500,7 @@ class AdminAPI:
             "grant": f"本次新增 {affected} 位持有者。",
             "revoke": f"已收回 {affected} 枚勋章。",
             "delete": f"勋章已删除，已清除 {affected} 条持有记录。",
+            "animation": "勋章动画已保存。" if data.get("template") else "勋章动画已关闭。",
         }[data["action"]]
         return {**result, "message": message}
 

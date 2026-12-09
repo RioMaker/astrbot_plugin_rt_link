@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from test_sources import setup_services
 
+import medal_art
 from account_identity import BOT_OWNER_ID
 from medals import MedalError, _initialize
 from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
@@ -75,6 +76,10 @@ def test_existing_awards_migrate_in_time_order_per_medal(tmp_path):
         _initialize(db)
         _initialize(db)
         with db.transaction() as conn:
+            animations = conn.execute(
+                "SELECT medal_id,number FROM medal_animations ORDER BY number"
+            )
+            assert list(map(tuple, animations)) == [("a", 1), ("b", 2), ("bound", 3)]
             rows = conn.execute(
                 "SELECT owner_id,medal_id,serial FROM medal_awards ORDER BY rowid"
             )
@@ -94,6 +99,56 @@ def test_existing_awards_migrate_in_time_order_per_medal(tmp_path):
                 conn.execute("INSERT INTO medal_awards VALUES ('z','a','2026-10-04',1)")
     finally:
         db.close()
+
+
+def test_cached_animation_survives_restart_and_tracks_its_medal(system, monkeypatch):
+    renders = []
+
+    def render(icon, template):
+        if icon == "rating":
+            raise OSError("render failed")
+        renders.append((icon, template))
+        return icon.encode("ascii")
+
+    monkeypatch.setattr(medal_art, "render_animation", render)
+
+    async def run():
+        router, _, _ = system
+        medals = router.medals
+        create = definition("event", name="太鼓祭")
+        key = (await medals.manage(create))["id"]
+        enable = {"action": "animation", "id": key, "template": "gold_flip"}
+        await asyncio.gather(medals.manage(enable), medals.manage(enable))
+        assert renders == [("event", "gold_flip")]
+        assert await medals.cached_animation("2") == b"event"
+        update = {**create, "action": "update", "id": key, "name": "冬日祭"}
+        with pytest.raises(OSError, match="render failed"):
+            await medals.manage({**update, "icon": "rating"})
+        assert (await medals.catalog())[1]["name"] == "太鼓祭"
+        assert await medals.cached_animation("2") == b"event"
+        await medals.manage(update)
+        assert renders == [("event", "gold_flip")]
+        await medals.manage({**update, "icon": "sync"})
+
+        medals = restart(router).medals
+        row = (await medals.catalog())[1]
+        assert (row["name"], row["number"], row["animation_template"]) == (
+            "冬日祭",
+            "2",
+            "gold_flip",
+        )
+        assert await medals.cached_animation("2") == b"sync"
+        await medals.manage({**enable, "template": ""})
+        with pytest.raises(MedalError, match="尚未配置"):
+            await medals.cached_animation("2")
+        await medals.manage({"action": "delete", "id": key})
+        with pytest.raises(MedalError, match="没有编号"):
+            await medals.cached_animation("2")
+        await medals.manage(create)
+        assert [row["number"] for row in await medals.catalog()] == ["1", "3"]
+        assert renders == [("event", "gold_flip"), ("sync", "gold_flip")]
+
+    asyncio.run(run())
 
 
 def test_serial_is_per_definition_and_never_reused(system):

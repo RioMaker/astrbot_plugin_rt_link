@@ -4,9 +4,10 @@ import base64
 from datetime import datetime
 from functools import lru_cache
 from io import BytesIO
+from math import cos, pi, sin, tau
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageEnhance, ImageOps
 
 if __package__:
     from .auto_sync import BEIJING
@@ -76,6 +77,74 @@ def art_choices():
     ]
 
 
+def _gold_flip(icon):
+    front = _icon(icon)
+    with Image.open(REFERENCE / ACTIVE_ART / "blank.png") as source:
+        back = source.convert("RGBA")
+    face_size = 194
+    front, back = (
+        face.crop(face.getbbox()).resize(
+            (face_size, face_size), Image.Resampling.LANCZOS
+        )
+        for face in (front, back)
+    )
+    background = ImageOps.colorize(Image.radial_gradient("L"), "#594020", "#181211")
+    y = (background.height - face_size) // 2
+    frames = []
+    for index in range(28):
+        angle = tau * index / 28
+        turn, tilt = sin(angle), cos(angle)
+        width = max(1, round(face_size * abs(tilt)))
+        depth = round(13 * abs(turn))
+        x = (background.width - width - depth) // 2
+        frame = background.copy()
+        draw = ImageDraw.Draw(frame)
+        for offset in range(depth + 1):
+            # Exposed rim follows the turning face, with a brighter polished edge.
+            shine = round(50 * sin(pi * (offset + 1) / (depth + 2)))
+            draw.ellipse(
+                (x + offset, y, x + offset + width - 1, y + face_size - 1),
+                fill=(148 + shine, 97 + shine, 38 + shine),
+            )
+        face = (front if tilt >= 0 else back).resize(
+            (width, face_size), Image.Resampling.LANCZOS
+        )
+        face = ImageEnhance.Brightness(face).enhance(0.78 + 0.22 * abs(tilt))
+        frame.paste(face, (x + depth if turn >= 0 else x, y), face)
+        frames.append(frame)
+    durations = [60] * len(frames)
+    durations[0], durations[len(frames) // 2] = 480, 180
+    # 共用调色板让 GIF 只记录帧间变化，避免重复编码背景。
+    sample = Image.new("RGB", (background.width, 2 * background.height))
+    sample.paste(frames[0], (0, 0))
+    sample.paste(frames[len(frames) // 2], (0, background.height))
+    palette = sample.quantize(colors=160)
+    frames = [
+        frame.quantize(palette=palette, dither=Image.Dither.NONE) for frame in frames
+    ]
+    output = BytesIO()
+    frames[0].save(
+        output,
+        format="GIF",
+        save_all=True,
+        append_images=frames[1:],
+        duration=durations,
+        loop=0,
+    )
+    return output.getvalue()
+
+
+ANIMATION_TEMPLATES = {"gold_flip": ("金色翻转", _gold_flip)}
+
+
+def animation_choices():
+    return [{"id": key, "name": name} for key, (name, _) in ANIMATION_TEMPLATES.items()]
+
+
+def render_animation(icon, template):
+    return ANIMATION_TEMPLATES[template][1](icon)
+
+
 def _date(medal):
     return (
         datetime.fromisoformat(medal["awarded_at"])
@@ -104,6 +173,11 @@ def serial_label(item):
     return f"No.{item['serial']:03d}"
 
 
+def _number_line(item):
+    serial = serial_label(item)
+    return f"{serial} · #{item['number']}" if item.get("animation_template") else serial
+
+
 def medal_detail(item):
     lines = [
         f"{item['name']}  {serial_label(item)}",
@@ -111,11 +185,15 @@ def medal_detail(item):
     ]
     if item["description"]:
         lines.append(item["description"])
+    if item.get("animation_template"):
+        lines.append(f"播放动画  /勋章 #{item['number']}")
     return "\n".join(lines)
 
 
-def _hint(page, pages):
+def _hint(page, pages, entries):
     parts = ["查看详情  /勋章 名称"]
+    if any(item.get("animation_template") for item in entries):
+        parts.append("播放动画  /勋章 #编号")
     if page > 1:
         parts.append(f"上一页  /勋章 {page - 1}")
     if page < pages:
@@ -130,8 +208,8 @@ def medal_text(items, page=1):
     pages = (len(items) + PAGE_SIZE - 1) // PAGE_SIZE
     return "\n".join(
         [f"我的勋章 · 共 {len(items)} 枚 · 第 {page} 页 / 共 {pages} 页"]
-        + [f"「{m['name']}」 {serial_label(m)} · {_date(m)}" for m in entries]
-        + [_hint(page, pages)]
+        + [f"「{m['name']}」 {_number_line(m)} · {_date(m)}" for m in entries]
+        + [_hint(page, pages, entries)]
     )
 
 
@@ -168,7 +246,8 @@ def _wall_tile(canvas, draw, x, y, width, medal):
         bold=True,
         align="center",
     )
-    txt(draw, serial_label(medal), mid, y + 56, 23, "#895813", align="center")
+    numbers = ellipsize(_number_line(medal), width - 22, 23)
+    txt(draw, numbers, mid, y + 56, 23, "#895813", align="center")
     icon = _icon(medal["icon"])
     canvas.paste(icon, (mid - 100, y + 74), icon)
     txt(draw, _date(medal), mid, y + 274, 20, "#63706e", align="center")
@@ -193,7 +272,13 @@ def medal_page(items, page=1):
         x = (1120 - in_row * stride) // 2 + col * stride + 8
         _wall_tile(canvas, draw, x, 182 + row * 324, stride - 16, medal)
     txt(
-        draw, _hint(page, pages), 560, canvas.height - 55, 24, "#385553", align="center"
+        draw,
+        _hint(page, pages, entries),
+        560,
+        canvas.height - 55,
+        24,
+        "#385553",
+        align="center",
     )
     return _png(canvas)
 
@@ -205,6 +290,16 @@ def _single_medal(medal):
     txt(draw, "RTLINK   /   COLLECTION", 46, 30, 19, "#866121")
     txt(draw, "我的勋章", 44, 66, 42, bold=True)
     txt(draw, serial_label(medal), 914, 74, 32, "#866121", True, "right")
+    if medal.get("animation_template"):
+        txt(
+            draw,
+            f"播放动画  /勋章 #{medal['number']}",
+            914,
+            30,
+            22,
+            "#866121",
+            align="right",
+        )
     box(draw, 30, 136, 900, 214, outline="#e0d7c5", r=24)
     icon = _icon(medal["icon"])
     canvas.paste(icon, (46, 131), icon)

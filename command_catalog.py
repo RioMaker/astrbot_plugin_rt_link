@@ -6,6 +6,7 @@ COMMAND_NAME = "rtlink"
 BIND_SAKURA_USAGE = "/rtlink bind sakura <token>"
 IMPROVE_SHORT_USAGE = "/rtlink <评价> [难度]"
 LIBRARY_RETRY_USAGE = "/rtlink library retry"
+MEDAL_ARGS = "[页码、名称或#播放编号]"
 PROGRESS_COMMANDS = {"进步日榜": "day", "进步周榜": "week", "进步月榜": "month"}
 
 
@@ -26,7 +27,8 @@ COMMANDS = (
     Command("source", "source_cmd", "/rtlink source [kinoko|sakura]",
             "查看当前来源，或切换到已绑定的来源", accepts_args=True),
     Command("unbind", "unbind", "/rtlink unbind", "解绑当前来源，保留历史成绩"),
-    Command("勋章", "medals_cmd", "/rtlink 勋章 [页码或名称]", "用 /勋章 看收藏，/勋章 初次连结 看详情", accepts_args=True),
+    Command("勋章", "medals_cmd", f"/rtlink 勋章 {MEDAL_ARGS}",
+            "用 /勋章 看收藏，/勋章 #1 播放动画", accepts_args=True),
     Command("update", "update_cmd", "/rtlink update", "立即同步当前来源的成绩"),
     Command("score", "score", "/rtlink score <曲名或ID>",
             "查单曲成绩，支持别名和难度前缀", accepts_args=True),

@@ -1,12 +1,19 @@
 """Exercise the real Dashboard routes against isolated synthetic player data."""
 
 import asyncio
+import base64
 import json
+import sys
+from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 from test_account_admin import make_web_api
+from test_command_dispatch import main, mock
 from test_sources import setup_services
 
+import medal_art
 from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
 
 
@@ -33,21 +40,32 @@ def test_medal_management_is_global_and_requires_dashboard_admin(dashboard):
     async def run():
         router, request, handlers = dashboard
         await router.medals.backfill()
-        read, change = handlers["medals"], handlers["medals/change"]
+        read, change, preview = (
+            handlers[key] for key in ("medals", "medals/change", "medals/animation")
+        )
         request.raw = b'{"action":"revoke","id":"bound"}'
         for username, status in [(None, 401), ("api_key:admin", 403), ("guest", 403)]:
             request.username = username
             assert (await read())[1] == status
             assert (await change())[1] == status
+            assert (await preview())[1] == status
         request.username = "admin"
         request.query = {"owner_id": "qq"}
         assert (await read())[1] == 400
         assert (await change())[1] == 400
+        assert (await preview())[1] == 400
         request.query = {}
         for data in [
             {"action": "revoke", "id": "bound", "owner_id": "qq"},
             {"action": "grant", "id": "bound", "owners": ["qq"]},
             {"action": "delete", "id": ["bound"]},
+            {"action": "animation", "id": "bound", "template": "../other.gif"},
+            {
+                "action": "animation",
+                "id": "bound",
+                "template": "gold_flip",
+                "gif": "external",
+            },
             {
                 "action": "create",
                 "name": "越界",
@@ -72,6 +90,64 @@ def test_medal_management_is_global_and_requires_dashboard_admin(dashboard):
             "event",
         }
         assert "qq" not in json.dumps(catalog["items"])
+
+    asyncio.run(run())
+
+
+def test_dashboard_saves_the_gif_used_by_both_chat_commands(dashboard, monkeypatch):
+    monkeypatch.setitem(
+        sys.modules,
+        "astrbot.api.message_components",
+        SimpleNamespace(Image=SimpleNamespace(fromBytes=bytes)),
+    )
+
+    def unexpected_render(*args):
+        pytest.fail("Playback and preview must only read the saved GIF")
+
+    async def run():
+        router, request, handlers = dashboard
+        plugin = object.__new__(main.RTLinkPlugin)
+        plugin.service = router
+
+        async def play(message, private=False):
+            event = mock.AstrMessageEvent("unbound", private, False, message)
+            event.chain_result = lambda chain: chain[0]
+            handler = (
+                plugin.rtlink if message.startswith("/rtlink") else plugin.medals_cmd
+            )
+            (reply,) = [reply async for reply in handler(event)]
+            return reply
+
+        catalog = (await handlers["medals"]())[0]
+        assert catalog["items"][0]["number"] == "1"
+        assert catalog["items"][0]["animation_template"] == ""
+        assert catalog["animation_templates"] == [
+            {"id": "gold_flip", "name": "金色翻转"}
+        ]
+        assert "尚未配置" in await play("/勋章 #1")
+
+        request.raw = b'{"action":"animation","id":"bound","template":"gold_flip"}'
+        assert (await handlers["medals/change"]())[1] == 200
+        monkeypatch.setattr(medal_art, "render_animation", unexpected_render)
+        assert (await handlers["medals/change"]())[1] == 200
+        request.query = {"number": "1"}
+        data, status, _ = await handlers["medals/animation"]()
+        assert status == 200
+        prefix, encoded = data["image"].split(",", 1)
+        assert prefix == "data:image/gif;base64"
+        gif = base64.b64decode(encoded)
+        with Image.open(BytesIO(gif)) as image:
+            assert image.format == "GIF" and image.is_animated
+            assert image.size == (256, 256) and image.n_frames == 28
+            front = image.convert("RGB").tobytes()
+            image.seek(7)
+            assert image.convert("RGB").tobytes() != front
+        assert await play("/勋章 #1") == gif
+        assert await play("/rtlink 勋章 ＃１", private=True) == gif
+        assert await play("/勋章 #1") == gif
+        assert "没有编号" in await play("/勋章 #999")
+        assert "编号无效" in await play("/勋章 #0")
+        assert "编号无效" in await play("/勋章 #9999999999999999999")
 
     asyncio.run(run())
 

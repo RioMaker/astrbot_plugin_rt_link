@@ -388,6 +388,7 @@ function medalCard(medal, arts) {
   const header = el("div", "medal-info"), info = el("div");
   const mode = medal.kind === "event" ? "手动发放" : medal.enabled ? "自动发放" : "已暂停";
   info.append(el("h3", "", medal.name), chip(mode, medal.enabled ? "" : "quiet"), el("small", "", `${medal.holder_count} 人持有`));
+  if (medal.number) info.append(el("small", "animation-number", `播放编号 #${medal.number}`));
   header.append(medalImage(arts.find(art => art.id === medal.icon)), info);
   card.append(header, el("p", "medal-rule", medalRule(medal)));
   if (medal.description) card.append(el("p", "muted", medal.description));
@@ -519,6 +520,90 @@ function openMedal(action, medal, arts) {
 }
 $("medal-cancel").onclick = () => medalDialog.close();
 medalDialog.oncancel = event => { if (medalsBusy) event.preventDefault(); };
+
+const animationForm = $("medal-animation-form");
+const animationFields = $("medal-animation-fields");
+const animationPreview = $("medal-animation-preview");
+const previewAnimation = $("preview-medal-animation");
+const animationNotice = "medal-animation-notice";
+let animationMedals = [];
+let animationBusy = false;
+
+function selectedAnimationMedal() {
+  return animationMedals.find(medal => medal.id === animationForm.elements.medal.value);
+}
+
+function showAnimationSettings() {
+  const medal = selectedAnimationMedal();
+  const cached = Boolean(medal?.animation_template);
+  animationForm.elements.template.value = medal?.animation_template || "";
+  $("medal-animation-state").hidden = !medal;
+  $("medal-animation-command").textContent = medal ? `/勋章 #${medal.number}` : "";
+  $("medal-animation-cache").textContent = cached ? "已缓存" : "未启用";
+  previewAnimation.disabled = !cached;
+  animationPreview.hidden = true;
+  animationPreview.removeAttribute("src");
+}
+
+async function updateAnimationSettings(message, action) {
+  if (animationBusy) return;
+  animationBusy = animationFields.disabled = true;
+  notice(message, false, animationNotice);
+  try {
+    await action();
+  } catch (error) {
+    notice(error.message || "勋章动画操作失败，请重试。", true, animationNotice);
+  } finally {
+    animationBusy = false;
+    animationFields.disabled = !animationMedals.length;
+  }
+}
+
+function loadAnimationSettings() {
+  return updateAnimationSettings("正在读取勋章动画…", async () => {
+    const { items, animation_templates } = await api("medals");
+    const { medal, template } = animationForm.elements;
+    const selected = medal.value;
+    animationMedals = items;
+    medal.replaceChildren(...items.map(item => new Option(`#${item.number} · ${item.name}`, item.id)));
+    if (items.some(item => item.id === selected)) medal.value = selected;
+    template.replaceChildren(new Option("关闭动画", ""), ...animation_templates.map(item => new Option(item.name, item.id)));
+    showAnimationSettings();
+    notice(items.length ? "" : "请先在「勋章管理」新建勋章。", false, animationNotice);
+  });
+}
+
+animationForm.elements.medal.onchange = () => {
+  showAnimationSettings();
+  notice("", false, animationNotice);
+};
+animationForm.onsubmit = event => {
+  event.preventDefault();
+  const medal = selectedAnimationMedal();
+  if (!medal) return;
+  const template = animationForm.elements.template.value;
+  void updateAnimationSettings("正在保存勋章动画…", async () => {
+    const result = await bridge.apiPost("admin/medals/change", { action: "animation", id: medal.id, template });
+    medal.animation_template = template;
+    showAnimationSettings();
+    notice(result.message, false, animationNotice);
+  });
+};
+previewAnimation.onclick = () => {
+  const medal = selectedAnimationMedal();
+  if (!medal) return;
+  void updateAnimationSettings("正在读取缓存动画…", async () => {
+    const { image } = await api("medals/animation", { number: medal.number });
+    if (!image?.startsWith("data:image/gif;base64,")) throw new Error("缓存动画无法预览。");
+    animationPreview.src = image;
+    animationPreview.hidden = false;
+    notice("", false, animationNotice);
+  });
+};
+animationPreview.onerror = () => {
+  animationPreview.hidden = true;
+  notice("缓存动画无法预览。", true, animationNotice);
+};
 
 function groupChecks(plan) {
   return Array.from(plan.querySelectorAll(".group-list input"));
@@ -822,7 +907,10 @@ async function tab(name) {
   $("account-footnote").hidden = name === "settings" || name === "medals";
   $("refresh").textContent = { settings: "刷新配置", medals: "刷新勋章" }[name] || "刷新记录";
   if ($("account-footnote").hidden) notice("", false, "notice");
-  const load = { users: loadUsers, bot: loadBot, medals: loadMedals, settings: syncSettings }[name];
+  const load = {
+    users: loadUsers, bot: loadBot, medals: loadMedals,
+    settings: () => Promise.all([syncSettings(), loadAnimationSettings()]),
+  }[name];
   await load();
 }
 $("tab-users").onclick = () => run(() => tab("users"));

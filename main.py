@@ -34,10 +34,12 @@ if __package__:
         COMMAND_NAME,
         IMPROVE_SHORT_USAGE,
         LIBRARY_RETRY_USAGE,
+        MEDAL_ARGS,
         PROGRESS_COMMANDS,
     )
     from .dan_query import match_rank, match_region, query_dan_courses_text
     from .leaderboards import LeaderboardPublisher, ProgressDateError, default_progress_period
+    from .medals import MedalError
     from .query_drafts import DraftGenerator, TOOL_DESCRIPTION, TOOL_NAME, TOOL_PARAMETERS
     from .registered_queries import QueryError, QueryExecutor, QueryRegistry, render_group_result
     from .sakura_client import SakuraClient
@@ -67,10 +69,12 @@ else:
         COMMAND_NAME,
         IMPROVE_SHORT_USAGE,
         LIBRARY_RETRY_USAGE,
+        MEDAL_ARGS,
         PROGRESS_COMMANDS,
     )
     from dan_query import match_rank, match_region, query_dan_courses_text
     from leaderboards import LeaderboardPublisher, ProgressDateError, default_progress_period
+    from medals import MedalError
     from query_drafts import DraftGenerator, TOOL_DESCRIPTION, TOOL_NAME, TOOL_PARAMETERS
     from registered_queries import QueryError, QueryExecutor, QueryRegistry, render_group_result
     from sakura_client import SakuraClient
@@ -89,7 +93,7 @@ else:
 PLUGIN_NAME = "rt_link"
 PLUGIN_AUTHOR = "Rio"
 PLUGIN_DESC = "太鼓达人成绩查询、AI v2 Rating 与菌菌 / Sakura 账号管理"
-PLUGIN_VERSION = "v0.23.6"
+PLUGIN_VERSION = "v0.23.7"
 
 DEFAULT_AI_QUERY_LIMIT = 2
 REGISTERED_QUERY_TOOL = "query_rtlink_registered"
@@ -363,13 +367,22 @@ class RTLinkPlugin(Star):
 
     @filter.command("勋章")
     async def medals_cmd(self, event: AstrMessageEvent, args: str = ""):
-        """查看自己的勋章墙，可指定页码或按名称查看详情。"""
+        """查看勋章墙、按名称查询详情，或用 #编号 播放动画。"""
         args = self._keyword((self._command_args(event, "勋章") or args).strip())
         if args.isdecimal() and not re.fullmatch(r"[1-9][0-9]{0,5}", args):
-            yield event.plain_result("用法：/勋章 [页码或名称] 或 /rtlink 勋章 [页码或名称]")
+            yield event.plain_result(f"用法：/勋章 {MEDAL_ARGS} 或 /rtlink 勋章 {MEDAL_ARGS}")
             return
         try:
+            if args.startswith("#") and args[1:].isdecimal():
+                gif = await self.service.medals.cached_animation(args[1:])
+                from astrbot.api.message_components import Image
+
+                yield event.chain_result([Image.fromBytes(gif)])
+                return
             items = await self.service.medals.owned(event.get_sender_id())
+        except MedalError as error:
+            yield event.plain_result(str(error))
+            return
         except Exception as error:  # noqa: BLE001 -- 不向群聊泄露存储异常
             logger.warning(f"rt_link：勋章查询失败（{type(error).__name__}）。")
             yield event.plain_result("勋章暂时无法加载，请稍后重试。")
@@ -381,7 +394,7 @@ class RTLinkPlugin(Star):
             exact = [m for m in items if self._keyword(m["name"]) == args]
             matches = exact or [m for m in items if args in self._keyword(m["name"])]
             if not matches:
-                yield event.plain_result("未找到这枚勋章。用法：/勋章 [页码或名称]")
+                yield event.plain_result(f"未找到这枚勋章。用法：/勋章 {MEDAL_ARGS}")
             elif len(matches) == 1:
                 yield event.plain_result(medal_art.medal_detail(matches[0]))
             else:

@@ -13,6 +13,9 @@ const medalArts = process.env.RTLINK_UI_MEDAL_ART
     id, name: ["绑定", "目标", "任务", "活动"][i],
     image: "data:image/png;base64," + fs.readFileSync(path.resolve(root, "../../resource/profile/" + ["ok", "crown-ap", "crown-clear", "crown-fc"][i] + ".png")).toString("base64"),
   }));
+const animationGif = "data:image/gif;base64," + (process.env.RTLINK_UI_MEDAL_GIF
+  ? fs.readFileSync(process.env.RTLINK_UI_MEDAL_GIF).toString("base64")
+  : "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7");
 
 async function main() {
   fs.mkdirSync(output, { recursive: true });
@@ -28,7 +31,7 @@ async function main() {
     const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.addInitScript((arts) => {
+    await page.addInitScript(({ arts, animationGif }) => {
       const BOT = "__rtlink_ai__";
       const source = (key, bound, rating) => ({ source: key, label: key, bound, ever_bound: bound, player_id: bound ? "001234" : "", server: bound ? "cn" : "", last_sync_at: bound && rating !== null ? "2026-10-30T02:32:00Z" : null, rating_at: bound && rating !== null ? "2026-10-30T02:32:00Z" : null, rating: bound ? rating : null, rating_state: !bound ? "unbound" : rating === null ? "needs_sync" : "available", score_count: bound ? 250 : null });
       const derive = (row) => {
@@ -47,7 +50,7 @@ async function main() {
         { id: "bound", name: "初次连结", description: "首次成功绑定 RTLink 账号。", kind: "bound", threshold: 0, icon: "bound", enabled: true, holder_count: 26 },
         { id: "rating", name: "更上一层", description: "首次达成 Rating 9.00。", kind: "rating", threshold: 9, icon: "rating", enabled: true, holder_count: 12 },
         { id: "sync", name: "坚持练习", description: "累计同步 20 次成绩。", kind: "sync", threshold: 20, icon: "sync", enabled: false, holder_count: 0 },
-      ];
+      ].map((item, index) => ({ ...item, number: String(index + 1), animation_template: "" }));
       rows[0].medals = [ { ...items[0], serial: 1, awarded_at: "2026-10-30T02:32:00Z" } ];
       const collection = Array.from({length: 101}, (_, i) => {
         const kind = ["event", "rating", "sync"][i % 3];
@@ -79,7 +82,13 @@ async function main() {
         apiGet: async (endpoint, query = {}) => {
           if (endpoint === "admin/medals") {
             if (window.medalsOffline) throw new Error("读取勋章失败");
-            return clone({ items: window.largeWall ? collection : items, arts });
+            return clone({ items: window.largeWall ? collection : items, arts,
+              animation_templates: [{ id: "gold_flip", name: "金色翻转" }] });
+          }
+          if (endpoint === "admin/medals/animation") {
+            const medal = items.find(item => item.number === query.number);
+            if (!medal?.animation_template) throw new Error("尚未配置动画");
+            return { image: animationGif };
           }
           if (endpoint === "admin/settings") return clone(settings);
           if (endpoint === "admin/groups") {
@@ -129,8 +138,9 @@ async function main() {
             }
             const { action, ...fields } = data;
             const item = items.find(m => m.id === data.id);
-            if (action === "create") items.push({ ...fields, id: "created", holder_count: 0 });
+            if (action === "create") items.push({ ...fields, id: "created", number: "4", animation_template: "", holder_count: 0 });
             if (action === "update") Object.assign(item, fields);
+            if (action === "animation") item.animation_template = fields.template;
             if (action === "grant" || action === "revoke") {
               item.holder_count = action === "grant" ? 26 : 0;
               item.enabled = action === "grant";
@@ -176,7 +186,7 @@ async function main() {
             Number.isInteger(data.auto_sync_month_day) && data.auto_sync_weekday.startsWith("周")) return;
         throw new Error("无效的配置请求。");
       }
-    }, medalArts);
+    }, { arts: medalArts, animationGif });
     const url = `http://127.0.0.1:${server.address().port}/`;
     await page.goto(url);
     await page.waitForFunction(() => document.getElementById("stat-total").textContent === "26");
@@ -410,6 +420,37 @@ async function main() {
     await page.evaluate(() => window.setTestTheme({ isDark: true }));
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole("button", { name: "配置", exact: true }).click();
+    const animations = page.getByRole("region", { name: "勋章动画" });
+    const medal = animations.getByLabel("勋章");
+    const template = animations.getByLabel("动画模板");
+    const saveAnimation = animations.getByRole("button", { name: "保存动画" });
+    const previewAnimation = animations.getByRole("button", { name: "预览缓存动画" });
+    await medal.selectOption("rating");
+    assert.match(await animations.locator("code").innerText(), /\/勋章 #2/);
+    assert.equal(await previewAnimation.isEnabled(), false);
+    await template.selectOption("gold_flip");
+    await saveAnimation.click();
+    await animations.getByText("已缓存", { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.medalAudit.at(-1)), {
+      action: "animation", id: "rating", template: "gold_flip",
+    });
+    await previewAnimation.click();
+    const previewImage = animations.getByRole("img", { name: "勋章动画预览" });
+    await previewImage.waitFor();
+    await page.waitForFunction(() => document.getElementById("medal-animation-preview").naturalWidth > 0);
+    await animations.screenshot({ path: path.join(output, "medal-animation-mobile-dark.png") });
+    await page.getByRole("button", { name: "刷新配置", exact: true }).click();
+    await page.waitForFunction(() => !document.getElementById("refresh").disabled);
+    assert.equal(await medal.inputValue(), "rating");
+    assert.equal(await template.inputValue(), "gold_flip");
+    await medal.selectOption("bound");
+    assert.equal(await template.inputValue(), "");
+    await medal.selectOption("rating");
+    await template.selectOption("");
+    await saveAnimation.click();
+    await animations.getByText("未启用", { exact: true }).waitFor();
+    assert.equal(await previewAnimation.isEnabled(), false);
+
     const limit = page.getByRole("spinbutton", { name: "每条消息的查询次数上限" });
     const save = page.getByRole("button", { name: "保存配置", exact: true });
     await limit.waitFor();
@@ -586,7 +627,7 @@ async function main() {
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     assert.equal(await planFrequency.inputValue(), "weekly");
     assert.deepEqual(errors, []);
-    console.log("PASS: account flows, profiles, medals, query limit, auto-sync and leaderboard settings, mobile and dark theme.");
+    console.log("PASS: account flows, profiles, medals, animation cache settings, query limit, auto-sync and leaderboard settings, mobile and dark theme.");
     console.log(`Screenshots: ${output}`);
   } finally { await browser.close(); await new Promise((resolve) => server.close(resolve)); }
 }

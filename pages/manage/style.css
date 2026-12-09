@@ -55,11 +55,15 @@
 .medal-info{display:flex;align-items:center;gap:14px;overflow-wrap:anywhere}
 .medal-info>div{min-width:0}
 .medal-info h3{margin-bottom:6px}
+.animation-number{display:block;margin-top:4px}
 .medal-image{width:76px;height:76px;object-fit:contain;flex:none}
 span.medal-image{display:grid;place-items:center;border-radius:50%;color:var(--accent);background:var(--tint);font-weight:650;font-size:20px}
 .medal-rule{font-size:14px;font-weight:600;line-height:1.6}
 .medal-card .actions{margin-top:auto;padding-top:14px;border-top:1px solid var(--line)}
 .medal-card .actions button:last-child{margin-left:auto}
+#medal-animation-fields{min-width:0;padding:0;margin:0;border:0}
+.medal-animation-actions{grid-column:1/-1}
+#medal-animation-preview{display:block;max-width:100%;height:auto;border-radius:12px}
 .owned-medals{margin-bottom:20px}
 .owned-medals h3{font-size:15px;margin-bottom:10px}
 .owned-grid{display:grid;gap:8px;grid-template-columns:repeat(6,minmax(0,1fr));margin-bottom:10px}

@@ -2,14 +2,17 @@
 
 import asyncio
 import logging
+import re
 import sqlite3
 from uuid import uuid4
 
 if __package__:
+    from . import medal_art
     from .account_identity import BOT_OWNER_ID
     from .service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
     from .storage import now_iso
 else:
+    import medal_art
     from account_identity import BOT_OWNER_ID
     from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
     from storage import now_iso
@@ -27,7 +30,7 @@ def _validate(data):
     if not isinstance(data, dict):
         raise MedalError("无效的勋章操作。")
     action = data.get("action")
-    if action not in ("create", "update", "grant", "revoke", "delete"):
+    if action not in ("create", "update", "grant", "revoke", "delete", "animation"):
         raise MedalError("未知勋章操作。")
     keys = {"action"}
     if action != "create":
@@ -36,8 +39,16 @@ def _validate(data):
             raise MedalError("无效的勋章编号。")
     if action in ("create", "update"):
         keys.update(_FIELDS)
+    if action == "animation":
+        keys.add("template")
     if set(data) != keys:
         raise MedalError("勋章操作字段不完整或包含多余字段。")
+    if action == "animation":
+        template = data["template"]
+        if not isinstance(template, str) or (
+            template and template not in medal_art.ANIMATION_TEMPLATES
+        ):
+            raise MedalError("请选择有效的勋章动画模板。")
     if action not in ("create", "update"):
         return data
 
@@ -167,6 +178,29 @@ def _initialize(db):
                 "INSERT INTO medals (id,name,description,kind,threshold,icon,enabled) "
                 "VALUES ('bound', '初次连结', '首次成功绑定 RTLink 账号。', 'bound', 0, 'bound', 1)"
             )
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS medal_animations (
+                number INTEGER PRIMARY KEY AUTOINCREMENT,
+                medal_id TEXT NOT NULL UNIQUE,
+                template TEXT NOT NULL DEFAULT '', gif BLOB,
+                CHECK ((template = '') = (gif IS NULL))
+            )
+        """)
+        # 旧勋章按定义创建顺序分配播放编号，删除后不会复用已分配的编号。
+        conn.execute("""
+            INSERT INTO medal_animations (medal_id)
+            SELECT m.id FROM medals m WHERE NOT EXISTS (
+                SELECT 1 FROM medal_animations a WHERE a.medal_id = m.id
+            ) ORDER BY m.rowid
+        """)
+
+
+def _cache_animation(conn, medal_id, icon, template):
+    gif = medal_art.render_animation(icon, template) if template else None
+    conn.execute(
+        "UPDATE medal_animations SET template=?, gif=? WHERE medal_id=?",
+        (template, gif, medal_id),
+    )
 
 
 class MedalService:
@@ -245,13 +279,17 @@ class MedalService:
         with self.db.transaction() as conn:
             if owner is None:
                 rows = conn.execute(
-                    "SELECT m.*, COUNT(a.owner_id) AS holder_count FROM medals m "
+                    "SELECT m.*, CAST(b.number AS TEXT) AS number, b.template AS animation_template, "
+                    "COUNT(a.owner_id) AS holder_count FROM medals m "
+                    "JOIN medal_animations b ON m.id=b.medal_id "
                     "LEFT JOIN medal_awards a ON m.id=a.medal_id GROUP BY m.id ORDER BY m.rowid"
                 )
             else:
                 rows = conn.execute(
                     "SELECT m.id, m.name, m.description, m.kind, m.threshold, m.icon, m.enabled, "
-                    "a.awarded_at, a.serial FROM medal_awards a JOIN medals m ON m.id=a.medal_id "
+                    "a.awarded_at, a.serial, CAST(b.number AS TEXT) AS number, b.template AS animation_template "
+                    "FROM medal_awards a JOIN medals m ON m.id=a.medal_id "
+                    "JOIN medal_animations b ON m.id=b.medal_id "
                     "WHERE a.owner_id=? ORDER BY a.awarded_at, a.rowid",
                     (owner,),
                 )
@@ -259,6 +297,30 @@ class MedalService:
 
     async def catalog(self):
         return await asyncio.to_thread(self._read) if self.db is not None else []
+
+    def _read_animation(self, number):
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT m.name, a.gif FROM medal_animations a "
+                "JOIN medals m ON a.medal_id=m.id WHERE a.number=?",
+                (number,),
+            ).fetchone()
+        if row is None:
+            raise MedalError(f"没有编号为 #{number} 的勋章。")
+        if row["gif"] is None:
+            raise MedalError(f"「{row['name']}」尚未配置动画。")
+        return row["gif"]
+
+    async def cached_animation(self, number):
+        if (
+            not isinstance(number, str)
+            or not re.fullmatch(r"[1-9][0-9]{0,18}", number)
+            or int(number) > 2**63 - 1
+        ):
+            raise MedalError("播放编号无效。请使用 /勋章 #1 这样的格式。")
+        if self.db is None:
+            raise MedalError("勋章数据库暂不可用。")
+        return await asyncio.to_thread(self._read_animation, int(number))
 
     async def owned(self, owner):
         if self.db is None or not owner or owner == BOT_OWNER_ID:
@@ -299,26 +361,37 @@ class MedalService:
                     )
                 ]
         with self.db.transaction() as conn:
-            if (
-                action != "create"
-                and not conn.execute(
-                    "SELECT 1 FROM medals WHERE id=?", (medal_id,)
+            conn.execute("BEGIN IMMEDIATE")
+            if action != "create":
+                medal = conn.execute(
+                    "SELECT m.icon, a.template FROM medals m "
+                    "JOIN medal_animations a ON m.id=a.medal_id WHERE m.id=?",
+                    (medal_id,),
                 ).fetchone()
-            ):
-                raise MedalError("勋章不存在或已删除。")
+                if medal is None:
+                    raise MedalError("勋章不存在或已删除。")
             if action == "create":
                 conn.execute(
                     "INSERT INTO medals (id,name,description,kind,threshold,icon,enabled) "
                     "VALUES (:id,:name,:description,:kind,:threshold,:icon,:enabled)",
                     {**data, "id": medal_id},
                 )
+                conn.execute(
+                    "INSERT INTO medal_animations (medal_id) VALUES (?)", (medal_id,)
+                )
                 affected = 1
             elif action == "update":
+                if medal["template"] and medal["icon"] != data["icon"]:
+                    _cache_animation(conn, medal_id, data["icon"], medal["template"])
                 conn.execute(
                     "UPDATE medals SET name=:name, description=:description, kind=:kind, "
                     "threshold=:threshold, icon=:icon, enabled=:enabled WHERE id=:id",
                     data,
                 )
+                affected = 1
+            elif action == "animation":
+                if medal["template"] != data["template"]:
+                    _cache_animation(conn, medal_id, medal["icon"], data["template"])
                 affected = 1
             elif action == "grant":
                 conn.execute("UPDATE medals SET enabled=1 WHERE id=?", (medal_id,))
@@ -334,6 +407,9 @@ class MedalService:
                     "DELETE FROM medal_awards WHERE medal_id=?", (medal_id,)
                 ).rowcount
                 if action == "delete":
+                    conn.execute(
+                        "DELETE FROM medal_animations WHERE medal_id=?", (medal_id,)
+                    )
                     conn.execute("DELETE FROM medals WHERE id=?", (medal_id,))
                 else:
                     conn.execute("UPDATE medals SET enabled=0 WHERE id=?", (medal_id,))
