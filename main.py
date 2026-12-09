@@ -93,7 +93,7 @@ else:
 PLUGIN_NAME = "rt_link"
 PLUGIN_AUTHOR = "Rio"
 PLUGIN_DESC = "太鼓达人成绩查询、AI v2 Rating 与菌菌 / Sakura 账号管理"
-PLUGIN_VERSION = "v0.23.7"
+PLUGIN_VERSION = "v0.23.8"
 
 DEFAULT_AI_QUERY_LIMIT = 2
 REGISTERED_QUERY_TOOL = "query_rtlink_registered"

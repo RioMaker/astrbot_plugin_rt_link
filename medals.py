@@ -19,6 +19,7 @@ else:
 
 _KINDS = ("bound", "rating", "sync", "event")
 _FIELDS = {"name", "description", "kind", "threshold", "icon", "enabled"}
+_LEGACY_FLIP = "gold_flip"
 _LOG = logging.getLogger(__name__)
 
 
@@ -44,11 +45,12 @@ def _validate(data):
     if set(data) != keys:
         raise MedalError("勋章操作字段不完整或包含多余字段。")
     if action == "animation":
-        template = data["template"]
+        template = _animation_template(data["template"])
         if not isinstance(template, str) or (
             template and template not in medal_art.ANIMATION_TEMPLATES
         ):
             raise MedalError("请选择有效的勋章动画模板。")
+        return {**data, "template": template}
     if action not in ("create", "update"):
         return data
 
@@ -193,9 +195,34 @@ def _initialize(db):
                 SELECT 1 FROM medal_animations a WHERE a.medal_id = m.id
             ) ORDER BY m.rowid
         """)
+        _upgrade_legacy_animations(conn)
+
+
+def _animation_template(template):
+    return medal_art.TOSS_TEMPLATE if template == _LEGACY_FLIP else template
+
+
+def _upgrade_legacy_animations(conn):
+    icons = conn.execute(
+        "SELECT DISTINCT m.icon FROM medals m JOIN medal_animations a ON m.id=a.medal_id "
+        "WHERE a.template=?",
+        (_LEGACY_FLIP,),
+    ).fetchall()
+    for (icon,) in icons:
+        try:
+            gif = medal_art.render_animation(icon, medal_art.TOSS_TEMPLATE)
+        except (OSError, ValueError):
+            _LOG.warning("RTLink 暂时无法将已保存的勋章动画更新为三维抛落。")
+            continue
+        conn.execute(
+            "UPDATE medal_animations SET template=?, gif=? WHERE template=? "
+            "AND medal_id IN (SELECT id FROM medals WHERE icon=?)",
+            (medal_art.TOSS_TEMPLATE, gif, _LEGACY_FLIP, icon),
+        )
 
 
 def _cache_animation(conn, medal_id, icon, template):
+    template = _animation_template(template)
     gif = medal_art.render_animation(icon, template) if template else None
     conn.execute(
         "UPDATE medal_animations SET template=?, gif=? WHERE medal_id=?",

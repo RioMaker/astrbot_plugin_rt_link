@@ -6,9 +6,10 @@ import hashlib
 import json
 import sys
 from io import BytesIO
+from itertools import combinations
 from types import SimpleNamespace
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageStat
 from test_command_dispatch import main, mock
 from test_sources import setup_services
 
@@ -121,6 +122,20 @@ def test_active_medal_art_matches_versioned_reference():
         with Image.open(file) as image:
             assert image.mode == "RGBA" and image.size == (1254, 1254)
             assert image.getchannel("A").getbbox() == (80, 80, 1174, 1174)
+
+
+def test_toss_animations_end_with_distinct_medal_faces():
+    faces = []
+    for icon in medal_art.ART:
+        gif = medal_art.render_animation(icon, medal_art.TOSS_TEMPLATE)
+        with Image.open(BytesIO(gif)) as image:
+            assert image.format == "GIF" and image.is_animated
+            assert image.size == (224, 224)
+            image.seek(image.n_frames - 1)
+            faces.append(image.convert("L").crop((55, 65, 165, 165)))
+    # Shared backs can have small palette differences. The central emblems differ visibly.
+    for first, second in combinations(faces, 2):
+        assert ImageStat.Stat(ImageChops.difference(first, second)).mean[0] > 10
 
 
 def test_offline_art_and_beijing_date():

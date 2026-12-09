@@ -4,10 +4,9 @@ import base64
 from datetime import datetime
 from functools import lru_cache
 from io import BytesIO
-from math import cos, pi, sin, tau
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageEnhance, ImageOps
+from PIL import Image, ImageDraw
 
 if __package__:
     from .auto_sync import BEIJING
@@ -19,8 +18,10 @@ else:
     from report_image import _font
 
 
-REFERENCE = Path(__file__).resolve().parent / "resource" / "medals" / "reference"
+MEDAL_RESOURCES = Path(__file__).resolve().parent / "resource" / "medals"
+REFERENCE = MEDAL_RESOURCES / "reference"
 ACTIVE_ART = "gold-v4"
+TOSS_TEMPLATE = "gold_toss"
 ART = {
     "bound": ("双鼓", ""),
     "rating": ("RT 目标", "RT"),
@@ -77,64 +78,7 @@ def art_choices():
     ]
 
 
-def _gold_flip(icon):
-    front = _icon(icon)
-    with Image.open(REFERENCE / ACTIVE_ART / "blank.png") as source:
-        back = source.convert("RGBA")
-    face_size = 194
-    front, back = (
-        face.crop(face.getbbox()).resize(
-            (face_size, face_size), Image.Resampling.LANCZOS
-        )
-        for face in (front, back)
-    )
-    background = ImageOps.colorize(Image.radial_gradient("L"), "#594020", "#181211")
-    y = (background.height - face_size) // 2
-    frames = []
-    for index in range(28):
-        angle = tau * index / 28
-        turn, tilt = sin(angle), cos(angle)
-        width = max(1, round(face_size * abs(tilt)))
-        depth = round(13 * abs(turn))
-        x = (background.width - width - depth) // 2
-        frame = background.copy()
-        draw = ImageDraw.Draw(frame)
-        for offset in range(depth + 1):
-            # Exposed rim follows the turning face, with a brighter polished edge.
-            shine = round(50 * sin(pi * (offset + 1) / (depth + 2)))
-            draw.ellipse(
-                (x + offset, y, x + offset + width - 1, y + face_size - 1),
-                fill=(148 + shine, 97 + shine, 38 + shine),
-            )
-        face = (front if tilt >= 0 else back).resize(
-            (width, face_size), Image.Resampling.LANCZOS
-        )
-        face = ImageEnhance.Brightness(face).enhance(0.78 + 0.22 * abs(tilt))
-        frame.paste(face, (x + depth if turn >= 0 else x, y), face)
-        frames.append(frame)
-    durations = [60] * len(frames)
-    durations[0], durations[len(frames) // 2] = 480, 180
-    # 共用调色板让 GIF 只记录帧间变化，避免重复编码背景。
-    sample = Image.new("RGB", (background.width, 2 * background.height))
-    sample.paste(frames[0], (0, 0))
-    sample.paste(frames[len(frames) // 2], (0, background.height))
-    palette = sample.quantize(colors=160)
-    frames = [
-        frame.quantize(palette=palette, dither=Image.Dither.NONE) for frame in frames
-    ]
-    output = BytesIO()
-    frames[0].save(
-        output,
-        format="GIF",
-        save_all=True,
-        append_images=frames[1:],
-        duration=durations,
-        loop=0,
-    )
-    return output.getvalue()
-
-
-ANIMATION_TEMPLATES = {"gold_flip": ("金色翻转", _gold_flip)}
+ANIMATION_TEMPLATES = {TOSS_TEMPLATE: ("三维抛落", "gold-toss")}
 
 
 def animation_choices():
@@ -142,7 +86,11 @@ def animation_choices():
 
 
 def render_animation(icon, template):
-    return ANIMATION_TEMPLATES[template][1](icon)
+    """读取内置模板中对应该图样的 GIF。"""
+    if icon not in ART:
+        raise ValueError("无效的勋章图案。")
+    _, folder = ANIMATION_TEMPLATES[template]
+    return (MEDAL_RESOURCES / "animations" / folder / f"{icon}.gif").read_bytes()
 
 
 def _date(medal):

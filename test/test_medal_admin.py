@@ -63,7 +63,7 @@ def test_medal_management_is_global_and_requires_dashboard_admin(dashboard):
             {
                 "action": "animation",
                 "id": "bound",
-                "template": "gold_flip",
+                "template": "gold_toss",
                 "gif": "external",
             },
             {
@@ -122,13 +122,14 @@ def test_dashboard_saves_the_gif_used_by_both_chat_commands(dashboard, monkeypat
         assert catalog["items"][0]["number"] == "1"
         assert catalog["items"][0]["animation_template"] == ""
         assert catalog["animation_templates"] == [
-            {"id": "gold_flip", "name": "金色翻转"}
+            {"id": "gold_toss", "name": "三维抛落"}
         ]
         assert "尚未配置" in await play("/勋章 #1")
 
-        request.raw = b'{"action":"animation","id":"bound","template":"gold_flip"}'
+        request.raw = b'{"action":"animation","id":"bound","template":"gold_toss"}'
         assert (await handlers["medals/change"]())[1] == 200
         monkeypatch.setattr(medal_art, "render_animation", unexpected_render)
+        request.raw = b'{"action":"animation","id":"bound","template":"gold_flip"}'
         assert (await handlers["medals/change"]())[1] == 200
         request.query = {"number": "1"}
         data, status, _ = await handlers["medals/animation"]()
@@ -138,9 +139,9 @@ def test_dashboard_saves_the_gif_used_by_both_chat_commands(dashboard, monkeypat
         gif = base64.b64decode(encoded)
         with Image.open(BytesIO(gif)) as image:
             assert image.format == "GIF" and image.is_animated
-            assert image.size == (256, 256) and image.n_frames == 28
+            assert image.size == (224, 224) and image.n_frames == 66
             front = image.convert("RGB").tobytes()
-            image.seek(7)
+            image.seek(24)
             assert image.convert("RGB").tobytes() != front
         assert await play("/勋章 #1") == gif
         assert await play("/rtlink 勋章 ＃１", private=True) == gif

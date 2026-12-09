@@ -379,11 +379,11 @@ function ownedMedals({ medals = [], arts = [], medals_error }) {
 
 const medalDialog = $("medal-dialog"), medalForm = $("medal-form");
 const medalList = $("medal-list"), newMedal = $("new-medal");
-const medalActions = { create: "新建勋章", update: "修改", grant: "发放", revoke: "收回", delete: "删除" };
+const medalActions = { create: "新建勋章", update: "修改", animation: "动画", grant: "发放", revoke: "收回", delete: "删除" };
 let medalsBusy = false;
 let catalogView = {};
 
-function medalCard(medal, arts) {
+function medalCard(medal, arts, templates) {
   const card = el("article", "panel medal-card");
   const header = el("div", "medal-info"), info = el("div");
   const mode = medal.kind === "event" ? "手动发放" : medal.enabled ? "自动发放" : "已暂停";
@@ -393,8 +393,9 @@ function medalCard(medal, arts) {
   card.append(header, el("p", "medal-rule", medalRule(medal)));
   if (medal.description) card.append(el("p", "muted", medal.description));
   const actions = el("div", "actions");
-  for (const [action, style] of [["grant", ""], ["update", "secondary"], ["revoke", "secondary"], ["delete", "danger"]]) {
-    actions.append(button(medalActions[action], style, () => openMedal(action, medal, arts)));
+  for (const [action, style] of [["grant", ""], ["update", "secondary"], ["animation", "secondary"], ["revoke", "secondary"], ["delete", "danger"]]) {
+    const open = action === "animation" ? () => openMedalAnimation(medal, templates) : () => openMedal(action, medal, arts);
+    actions.append(button(medalActions[action], style, open));
   }
   card.append(actions);
   return card;
@@ -406,11 +407,11 @@ async function loadMedals(message = "") {
   newMedal.disabled = medalList.inert = true;
   notice("正在读取勋章…", false, "medals-notice");
   try {
-    const { items, arts } = await api("medals");
+    const { items, arts, animation_templates } = await api("medals");
     if (items.length) {
       browseMedals(medalList, items, (content, page) => {
         const cards = el("div", "medal-cards");
-        cards.append(...page.map(medal => medalCard(medal, arts)));
+        cards.append(...page.map(medal => medalCard(medal, arts, animation_templates)));
         content.append(cards);
       }, catalogView);
     } else {
@@ -521,85 +522,72 @@ function openMedal(action, medal, arts) {
 $("medal-cancel").onclick = () => medalDialog.close();
 medalDialog.oncancel = event => { if (medalsBusy) event.preventDefault(); };
 
+const animationDialog = $("medal-animation-dialog");
 const animationForm = $("medal-animation-form");
 const animationFields = $("medal-animation-fields");
 const animationPreview = $("medal-animation-preview");
 const previewAnimation = $("preview-medal-animation");
 const animationNotice = "medal-animation-notice";
-let animationMedals = [];
-let animationBusy = false;
-
-function selectedAnimationMedal() {
-  return animationMedals.find(medal => medal.id === animationForm.elements.medal.value);
-}
-
-function showAnimationSettings() {
-  const medal = selectedAnimationMedal();
-  const cached = Boolean(medal?.animation_template);
-  animationForm.elements.template.value = medal?.animation_template || "";
-  $("medal-animation-state").hidden = !medal;
-  $("medal-animation-command").textContent = medal ? `/勋章 #${medal.number}` : "";
-  $("medal-animation-cache").textContent = cached ? "已缓存" : "未启用";
-  previewAnimation.disabled = !cached;
+function clearAnimationPreview() {
   animationPreview.hidden = true;
   animationPreview.removeAttribute("src");
 }
 
 async function updateAnimationSettings(message, action) {
-  if (animationBusy) return;
-  animationBusy = animationFields.disabled = true;
+  if (animationFields.disabled) return;
+  animationFields.disabled = true;
   notice(message, false, animationNotice);
   try {
     await action();
   } catch (error) {
     notice(error.message || "勋章动画操作失败，请重试。", true, animationNotice);
   } finally {
-    animationBusy = false;
-    animationFields.disabled = !animationMedals.length;
+    animationFields.disabled = false;
   }
 }
 
-function loadAnimationSettings() {
-  return updateAnimationSettings("正在读取勋章动画…", async () => {
-    const { items, animation_templates } = await api("medals");
-    const { medal, template } = animationForm.elements;
-    const selected = medal.value;
-    animationMedals = items;
-    medal.replaceChildren(...items.map(item => new Option(`#${item.number} · ${item.name}`, item.id)));
-    if (items.some(item => item.id === selected)) medal.value = selected;
-    template.replaceChildren(new Option("关闭动画", ""), ...animation_templates.map(item => new Option(item.name, item.id)));
-    showAnimationSettings();
-    notice(items.length ? "" : "请先在「勋章管理」新建勋章。", false, animationNotice);
-  });
+function openMedalAnimation(medal, templates) {
+  const picker = animationForm.elements.template;
+  $("medal-animation-title").textContent = `${medal.name} · 动画`;
+  $("medal-animation-command").textContent = `/勋章 #${medal.number}`;
+  picker.replaceChildren(new Option("关闭动画", ""), ...templates.map(item => new Option(item.name, item.id)));
+  picker.value = medal.animation_template || "";
+  if (picker.selectedIndex === -1) picker.value = templates[0]?.id || "";
+  notice("", false, animationNotice);
+
+  function showCacheState() {
+    const cached = Boolean(medal.animation_template);
+    $("medal-animation-cache").textContent = cached ? "已缓存" : "未启用";
+    previewAnimation.disabled = !cached;
+    clearAnimationPreview();
+  }
+
+  animationForm.onsubmit = event => {
+    event.preventDefault();
+    const template = picker.value;
+    void updateAnimationSettings("正在保存勋章动画…", async () => {
+      const result = await bridge.apiPost("admin/medals/change", { action: "animation", id: medal.id, template });
+      medal.animation_template = template;
+      showCacheState();
+      notice(result.message, false, animationNotice);
+    });
+  };
+  previewAnimation.onclick = () => {
+    void updateAnimationSettings("正在读取缓存动画…", async () => {
+      const { image } = await api("medals/animation", { number: medal.number });
+      if (!image?.startsWith("data:image/gif;base64,")) throw new Error("缓存动画无法预览。");
+      animationPreview.src = image;
+      animationPreview.hidden = false;
+      notice("", false, animationNotice);
+    });
+  };
+  showCacheState();
+  animationDialog.showModal();
 }
 
-animationForm.elements.medal.onchange = () => {
-  showAnimationSettings();
-  notice("", false, animationNotice);
-};
-animationForm.onsubmit = event => {
-  event.preventDefault();
-  const medal = selectedAnimationMedal();
-  if (!medal) return;
-  const template = animationForm.elements.template.value;
-  void updateAnimationSettings("正在保存勋章动画…", async () => {
-    const result = await bridge.apiPost("admin/medals/change", { action: "animation", id: medal.id, template });
-    medal.animation_template = template;
-    showAnimationSettings();
-    notice(result.message, false, animationNotice);
-  });
-};
-previewAnimation.onclick = () => {
-  const medal = selectedAnimationMedal();
-  if (!medal) return;
-  void updateAnimationSettings("正在读取缓存动画…", async () => {
-    const { image } = await api("medals/animation", { number: medal.number });
-    if (!image?.startsWith("data:image/gif;base64,")) throw new Error("缓存动画无法预览。");
-    animationPreview.src = image;
-    animationPreview.hidden = false;
-    notice("", false, animationNotice);
-  });
-};
+$("close-medal-animation").onclick = () => animationDialog.close();
+animationDialog.oncancel = event => { if (animationFields.disabled) event.preventDefault(); };
+animationDialog.addEventListener("close", clearAnimationPreview);
 animationPreview.onerror = () => {
   animationPreview.hidden = true;
   notice("缓存动画无法预览。", true, animationNotice);
@@ -909,7 +897,7 @@ async function tab(name) {
   if ($("account-footnote").hidden) notice("", false, "notice");
   const load = {
     users: loadUsers, bot: loadBot, medals: loadMedals,
-    settings: () => Promise.all([syncSettings(), loadAnimationSettings()]),
+    settings: syncSettings,
   }[name];
   await load();
 }

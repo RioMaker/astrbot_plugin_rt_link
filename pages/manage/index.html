@@ -185,23 +185,6 @@
         <p id="settings-help" class="settings-note muted">填 0 可停用 AI 查询。一次批量调用计 1 次。</p>
         <p id="settings-notice" class="settings-note muted" role="status" hidden></p>
       </section>
-      <section class="panel" aria-labelledby="medal-animation-title">
-        <div class="section-title"><h2 id="medal-animation-title">勋章动画</h2></div>
-        <form id="medal-animation-form" class="sync-settings-form">
-          <p class="muted">为每种勋章选择动画模板。保存时生成并缓存 GIF，QQ 播放时直接使用缓存。</p>
-          <fieldset id="medal-animation-fields" class="sync-settings-fields" disabled>
-            <label>勋章<select name="medal" required></select></label>
-            <label>动画模板<select name="template"></select></label>
-            <div class="actions medal-animation-actions">
-              <button type="submit">保存动画</button>
-              <button id="preview-medal-animation" type="button" class="secondary" disabled>预览缓存动画</button>
-            </div>
-          </fieldset>
-          <p id="medal-animation-state" class="muted" hidden><code id="medal-animation-command"></code> · <span id="medal-animation-cache"></span></p>
-          <p id="medal-animation-notice" class="muted settings-status" role="status" hidden></p>
-          <img id="medal-animation-preview" width="256" height="256" alt="勋章动画预览" hidden>
-        </form>
-      </section>
     </section>
     <p id="account-footnote" class="footnote">点击「同步成绩」拉取指定来源的最新成绩并计算 Rating。</p>
   </main>
@@ -235,6 +218,22 @@
         <button id="medal-cancel" type="button" class="secondary">取消</button>
         <button id="medal-submit" type="submit">保存</button>
       </div>
+    </form>
+  </dialog>
+  <dialog id="medal-animation-dialog" aria-labelledby="medal-animation-title">
+    <h2 id="medal-animation-title"></h2>
+    <form id="medal-animation-form">
+      <p class="muted"><code id="medal-animation-command"></code> · <span id="medal-animation-cache"></span></p>
+      <fieldset id="medal-animation-fields">
+        <label>动画模板<select name="template"></select></label>
+        <div class="actions">
+          <button id="preview-medal-animation" type="button" class="secondary" disabled>预览缓存动画</button>
+          <button id="close-medal-animation" type="button" class="secondary">关闭</button>
+          <button type="submit">保存动画</button>
+        </div>
+      </fieldset>
+      <p id="medal-animation-notice" class="muted settings-status" role="status" hidden></p>
+      <img id="medal-animation-preview" width="256" height="256" alt="勋章动画预览" hidden>
     </form>
   </dialog>
   <script type="module" src="./app.js"></script>

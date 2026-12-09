@@ -117,9 +117,9 @@ def test_cached_animation_survives_restart_and_tracks_its_medal(system, monkeypa
         medals = router.medals
         create = definition("event", name="太鼓祭")
         key = (await medals.manage(create))["id"]
-        enable = {"action": "animation", "id": key, "template": "gold_flip"}
+        enable = {"action": "animation", "id": key, "template": "gold_toss"}
         await asyncio.gather(medals.manage(enable), medals.manage(enable))
-        assert renders == [("event", "gold_flip")]
+        assert renders == [("event", "gold_toss")]
         assert await medals.cached_animation("2") == b"event"
         update = {**create, "action": "update", "id": key, "name": "冬日祭"}
         with pytest.raises(OSError, match="render failed"):
@@ -127,7 +127,7 @@ def test_cached_animation_survives_restart_and_tracks_its_medal(system, monkeypa
         assert (await medals.catalog())[1]["name"] == "太鼓祭"
         assert await medals.cached_animation("2") == b"event"
         await medals.manage(update)
-        assert renders == [("event", "gold_flip")]
+        assert renders == [("event", "gold_toss")]
         await medals.manage({**update, "icon": "sync"})
 
         medals = restart(router).medals
@@ -135,7 +135,7 @@ def test_cached_animation_survives_restart_and_tracks_its_medal(system, monkeypa
         assert (row["name"], row["number"], row["animation_template"]) == (
             "冬日祭",
             "2",
-            "gold_flip",
+            "gold_toss",
         )
         assert await medals.cached_animation("2") == b"sync"
         await medals.manage({**enable, "template": ""})
@@ -146,7 +146,49 @@ def test_cached_animation_survives_restart_and_tracks_its_medal(system, monkeypa
             await medals.cached_animation("2")
         await medals.manage(create)
         assert [row["number"] for row in await medals.catalog()] == ["1", "3"]
-        assert renders == [("event", "gold_flip"), ("sync", "gold_flip")]
+        assert renders == [("event", "gold_toss"), ("sync", "gold_toss")]
+
+    asyncio.run(run())
+
+
+def test_old_animation_cache_upgrades_with_the_same_playback_numbers(
+    system, monkeypatch
+):
+    load = medal_art.render_animation
+    expected = load("event", "gold_toss")
+    loads = []
+
+    def render(icon, template):
+        loads.append((icon, template))
+        return load(icon, template)
+
+    monkeypatch.setattr(medal_art, "render_animation", render)
+
+    async def run():
+        router, _, _ = system
+        medals = router.medals
+        first, second = [
+            (await medals.manage(definition("event", name=name)))["id"]
+            for name in ("春祭", "秋祭")
+        ]
+        with medals.db.transaction() as conn:
+            conn.execute(
+                "UPDATE medal_animations SET template='gold_flip', gif=? "
+                "WHERE medal_id IN (?, ?)",
+                (b"legacy", first, second),
+            )
+        router = restart(router)
+        rows = await router.medals.catalog()
+        assert [(row["number"], row["animation_template"]) for row in rows] == [
+            ("1", ""),
+            ("2", "gold_toss"),
+            ("3", "gold_toss"),
+        ]
+        assert await router.medals.cached_animation("2") == expected
+        assert await router.medals.cached_animation("3") == expected
+        router = restart(router)
+        assert await router.medals.cached_animation("2") == expected
+        assert loads == [("event", "gold_toss")]
 
     asyncio.run(run())
 

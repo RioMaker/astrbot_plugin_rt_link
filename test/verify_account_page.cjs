@@ -83,7 +83,7 @@ async function main() {
           if (endpoint === "admin/medals") {
             if (window.medalsOffline) throw new Error("读取勋章失败");
             return clone({ items: window.largeWall ? collection : items, arts,
-              animation_templates: [{ id: "gold_flip", name: "金色翻转" }] });
+              animation_templates: [{ id: "gold_toss", name: "三维抛落" }] });
           }
           if (endpoint === "admin/medals/animation") {
             const medal = items.find(item => item.number === query.number);
@@ -398,6 +398,45 @@ async function main() {
     assert.deepEqual(await page.evaluate(() => window.medalAudit.slice(3)), [
       { action: "grant", id: "created" }, { action: "revoke", id: "created" }, { action: "delete", id: "created" },
     ]);
+
+    const openAnimation = name => cards.filter({ has: page.getByRole("heading", { name, exact: true }) })
+      .getByRole("button", { name: "动画", exact: true }).click();
+    const animations = page.locator("#medal-animation-dialog");
+    const template = animations.getByLabel("动画模板");
+    const saveAnimation = animations.getByRole("button", { name: "保存动画" });
+    const previewAnimation = animations.getByRole("button", { name: "预览缓存动画" });
+    const closeAnimation = animations.getByRole("button", { name: "关闭", exact: true });
+    await openAnimation("更上一层");
+    assert.equal(await animations.getByRole("heading").textContent(), "更上一层 · 动画");
+    assert.equal(await animations.locator("code").innerText(), "/勋章 #2");
+    assert.equal(await previewAnimation.isEnabled(), false);
+    await template.selectOption({ label: "三维抛落" });
+    await saveAnimation.click();
+    await animations.getByText("已缓存", { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.medalAudit.at(-1)), {
+      action: "animation", id: "rating", template: "gold_toss",
+    });
+    await previewAnimation.click();
+    const previewImage = animations.getByRole("img", { name: "勋章动画预览" });
+    await previewImage.waitFor();
+    await page.waitForFunction(() => document.getElementById("medal-animation-preview").naturalWidth > 0);
+    assert(await animations.evaluate(node => node.scrollWidth <= node.clientWidth));
+    await animations.screenshot({ path: path.join(output, "medal-animation-mobile-dark.png") });
+    await closeAnimation.click();
+    await page.getByRole("button", { name: "刷新勋章", exact: true }).click();
+    await page.waitForFunction(() => !document.getElementById("refresh").disabled);
+    await openAnimation("初次连结");
+    assert.equal(await animations.locator("code").innerText(), "/勋章 #1");
+    assert.equal(await template.inputValue(), "");
+    await closeAnimation.click();
+    await openAnimation("更上一层");
+    assert.equal(await template.inputValue(), "gold_toss");
+    await template.selectOption("");
+    await saveAnimation.click();
+    await animations.getByText("未启用", { exact: true }).waitFor();
+    assert.equal(await previewAnimation.isEnabled(), false);
+    await closeAnimation.click();
+
     await page.evaluate(() => { window.medalsOffline = true; });
     await page.locator("#refresh").click();
     await page.locator("#medals-notice.error").waitFor();
@@ -420,36 +459,7 @@ async function main() {
     await page.evaluate(() => window.setTestTheme({ isDark: true }));
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole("button", { name: "配置", exact: true }).click();
-    const animations = page.getByRole("region", { name: "勋章动画" });
-    const medal = animations.getByLabel("勋章");
-    const template = animations.getByLabel("动画模板");
-    const saveAnimation = animations.getByRole("button", { name: "保存动画" });
-    const previewAnimation = animations.getByRole("button", { name: "预览缓存动画" });
-    await medal.selectOption("rating");
-    assert.match(await animations.locator("code").innerText(), /\/勋章 #2/);
-    assert.equal(await previewAnimation.isEnabled(), false);
-    await template.selectOption("gold_flip");
-    await saveAnimation.click();
-    await animations.getByText("已缓存", { exact: true }).waitFor();
-    assert.deepEqual(await page.evaluate(() => window.medalAudit.at(-1)), {
-      action: "animation", id: "rating", template: "gold_flip",
-    });
-    await previewAnimation.click();
-    const previewImage = animations.getByRole("img", { name: "勋章动画预览" });
-    await previewImage.waitFor();
-    await page.waitForFunction(() => document.getElementById("medal-animation-preview").naturalWidth > 0);
-    await animations.screenshot({ path: path.join(output, "medal-animation-mobile-dark.png") });
-    await page.getByRole("button", { name: "刷新配置", exact: true }).click();
-    await page.waitForFunction(() => !document.getElementById("refresh").disabled);
-    assert.equal(await medal.inputValue(), "rating");
-    assert.equal(await template.inputValue(), "gold_flip");
-    await medal.selectOption("bound");
-    assert.equal(await template.inputValue(), "");
-    await medal.selectOption("rating");
-    await template.selectOption("");
-    await saveAnimation.click();
-    await animations.getByText("未启用", { exact: true }).waitFor();
-    assert.equal(await previewAnimation.isEnabled(), false);
+    assert.equal(await page.locator("#settings-panel #medal-animation-form").count(), 0);
 
     const limit = page.getByRole("spinbutton", { name: "每条消息的查询次数上限" });
     const save = page.getByRole("button", { name: "保存配置", exact: true });
