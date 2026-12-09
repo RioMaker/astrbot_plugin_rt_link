@@ -18,6 +18,7 @@ else:
     from storage import now_iso
 
 _KINDS = ("bound", "rating", "sync", "event")
+MEDAL_USER_ACTIONS = ("grant_user", "revoke_user")
 _FIELDS = {"name", "description", "kind", "threshold", "icon", "enabled"}
 _LEGACY_FLIP = "gold_flip"
 _OWNERSHIP_REQUIRED = "你还没有获得这枚勋章，无法播放动画。"
@@ -28,21 +29,42 @@ class MedalError(ValueError):
     """可向管理页面展示的勋章操作错误。"""
 
 
+def _validate_medal_id(medal_id):
+    if not isinstance(medal_id, str) or not 1 <= len(medal_id) <= 64:
+        raise MedalError("无效的勋章编号。")
+
+
 def _validate(data):
     if not isinstance(data, dict):
         raise MedalError("无效的勋章操作。")
     action = data.get("action")
-    if action not in ("create", "update", "grant", "revoke", "delete", "animation"):
+    if action not in (
+        "create",
+        "update",
+        "grant",
+        "revoke",
+        "delete",
+        "animation",
+        *MEDAL_USER_ACTIONS,
+    ):
         raise MedalError("未知勋章操作。")
     keys = {"action"}
     if action != "create":
         keys.add("id")
-        if not isinstance(data.get("id"), str) or not 1 <= len(data["id"]) <= 64:
-            raise MedalError("无效的勋章编号。")
+        _validate_medal_id(data.get("id"))
     if action in ("create", "update"):
         keys.update(_FIELDS)
     if action == "animation":
         keys.add("template")
+    if action in MEDAL_USER_ACTIONS:
+        keys.add("owner_id")
+        owner = data.get("owner_id")
+        if (
+            not isinstance(owner, str)
+            or not 1 <= len(owner) <= 200
+            or owner == BOT_OWNER_ID
+        ):
+            raise MedalError("用户 ID 无效。")
     if set(data) != keys:
         raise MedalError("勋章操作字段不完整或包含多余字段。")
     if action == "animation":
@@ -118,7 +140,8 @@ _AWARDS_TABLE = """
 # 同一事务中分配下一个编号，只有真正插入的记录才触发计数器递增。
 _ISSUE = (
     "INSERT INTO medal_awards (owner_id, medal_id, awarded_at, serial) "
-    "SELECT ?, id, ?, last_serial + 1 FROM medals WHERE "
+    "SELECT :owner, id, :now, last_serial + 1 FROM medals WHERE NOT EXISTS ("
+    "SELECT 1 FROM medal_revocations WHERE owner_id=:owner AND medal_id=medals.id) AND "
 )
 _SKIP_OWNED = " ON CONFLICT(owner_id, medal_id) DO NOTHING"
 
@@ -166,6 +189,12 @@ def _initialize(db):
         """)
         conn.execute(_AWARDS_TABLE)
         _ensure_serials(conn)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS medal_revocations (
+                medal_id TEXT NOT NULL, owner_id TEXT NOT NULL,
+                PRIMARY KEY (medal_id, owner_id)
+            )
+        """)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS medal_progress (
                 owner_id TEXT PRIMARY KEY, sync_count INTEGER NOT NULL
@@ -257,7 +286,7 @@ class MedalService:
             now = now_iso()
             return conn.executemany(
                 _ISSUE + "kind='bound' AND enabled=1" + _SKIP_OWNED,
-                ((owner, now) for owner in owners),
+                ({"owner": owner, "now": now} for owner in owners),
             ).rowcount
 
     async def backfill(self):
@@ -285,15 +314,14 @@ class MedalService:
             )
             conn.execute(
                 _ISSUE + "enabled=1 AND ("
-                "(kind='rating' AND threshold<=?) OR (kind='sync' AND threshold<="
-                "(SELECT sync_count FROM medal_progress WHERE owner_id=?)))"
+                "(kind='rating' AND threshold<=:rating) OR (kind='sync' AND threshold<="
+                "(SELECT sync_count FROM medal_progress WHERE owner_id=:owner)))"
                 + _SKIP_OWNED,
-                (
-                    owner,
-                    now_iso(),
-                    round(rating, 2) if rating is not None else None,
-                    owner,
-                ),
+                {
+                    "owner": owner,
+                    "now": now_iso(),
+                    "rating": round(rating, 2) if rating is not None else None,
+                },
             )
 
     async def after_sync(self, owner, rating):
@@ -325,6 +353,27 @@ class MedalService:
 
     async def catalog(self):
         return await asyncio.to_thread(self._read) if self.db is not None else []
+
+    def _holders(self, medal_id, owners):
+        placeholders = ",".join("?" for _ in owners) or "NULL"
+        with self.db.transaction() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT a.owner_id FROM medals m
+                LEFT JOIN medal_awards a ON a.medal_id=m.id AND a.owner_id IN ({placeholders})
+                WHERE m.id=?
+                """,
+                (*owners, medal_id),
+            ).fetchall()
+        if not rows:
+            raise MedalError("勋章不存在或已删除。")
+        return {row["owner_id"] for row in rows if row["owner_id"] is not None}
+
+    async def holders(self, medal_id, owners):
+        _validate_medal_id(medal_id)
+        if self.db is None:
+            raise MedalError("勋章数据库暂不可用。")
+        return await asyncio.to_thread(self._holders, medal_id, tuple(owners))
 
     def _read_animation(self, number, owner):
         with self.db.transaction() as conn:
@@ -440,16 +489,41 @@ class MedalService:
                 conn.execute("UPDATE medals SET enabled=1 WHERE id=?", (medal_id,))
                 now = now_iso()
                 affected = conn.executemany(
-                    _ISSUE + "id=? AND (kind!='sync' OR threshold<="
-                    "(SELECT sync_count FROM medal_progress WHERE owner_id=?))"
+                    _ISSUE + "id=:id AND (kind!='sync' OR threshold<="
+                    "(SELECT sync_count FROM medal_progress WHERE owner_id=:owner))"
                     + _SKIP_OWNED,
-                    ((owner, now, medal_id, owner) for owner in owners),
+                    ({"owner": owner, "now": now, "id": medal_id} for owner in owners),
                 ).rowcount
+            elif action == "grant_user":
+                owner = data["owner_id"]
+                conn.execute(
+                    "DELETE FROM medal_revocations WHERE medal_id=? AND owner_id=?",
+                    (medal_id, owner),
+                )
+                affected = conn.execute(
+                    _ISSUE + "id=:id" + _SKIP_OWNED,
+                    {"owner": owner, "now": now_iso(), "id": medal_id},
+                ).rowcount
+            elif action == "revoke_user":
+                owner = data["owner_id"]
+                affected = conn.execute(
+                    "DELETE FROM medal_awards WHERE medal_id=? AND owner_id=?",
+                    (medal_id, owner),
+                ).rowcount
+                if affected:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO medal_revocations (medal_id, owner_id) "
+                        "VALUES (?, ?)",
+                        (medal_id, owner),
+                    )
             else:
                 affected = conn.execute(
                     "DELETE FROM medal_awards WHERE medal_id=?", (medal_id,)
                 ).rowcount
                 if action == "delete":
+                    conn.execute(
+                        "DELETE FROM medal_revocations WHERE medal_id=?", (medal_id,)
+                    )
                     conn.execute(
                         "DELETE FROM medal_animations WHERE medal_id=?", (medal_id,)
                     )

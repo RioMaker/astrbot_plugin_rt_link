@@ -46,7 +46,6 @@
       <header class="medal-heading">
         <div>
           <h2>勋章库 <span id="medal-count" class="chip" hidden></span></h2>
-          <p class="muted">按条件统一发放。收回会移除所有人的这枚勋章，并暂停自动发放。</p>
         </div>
         <button id="new-medal" type="button" disabled>新建勋章</button>
       </header>
@@ -219,6 +218,29 @@
         <button id="medal-submit" type="submit">保存</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="medal-users-dialog" aria-labelledby="medal-users-title">
+    <h2 id="medal-users-title"></h2>
+    <fieldset id="medal-users-controls">
+      <form id="medal-users-search">
+        <label>搜索用户<input name="q" type="search" maxlength="100" placeholder="QQ 号、昵称或玩家 ID"></label>
+        <button type="submit" class="secondary">搜索</button>
+      </form>
+      <form id="medal-user-form">
+        <label><span id="medal-user-label">用户</span><select name="owner_id" aria-labelledby="medal-user-label" required></select></label>
+        <div id="medal-users-pager" class="medal-pager" hidden>
+          <button id="medal-users-prev" type="button" class="secondary">上一页</button>
+          <span id="medal-users-page"></span>
+          <button id="medal-users-next" type="button" class="secondary">下一页</button>
+        </div>
+        <p id="medal-user-effect" class="muted" hidden>收回后需再次单独发放。</p>
+        <div class="actions">
+          <button id="medal-users-close" type="button" class="secondary">关闭</button>
+          <button id="medal-user-submit" type="submit" disabled>确认发放</button>
+        </div>
+      </form>
+    </fieldset>
+    <p id="medal-users-notice" class="muted settings-status" role="status" hidden></p>
   </dialog>
   <dialog id="medal-animation-dialog" aria-labelledby="medal-animation-title">
     <h2 id="medal-animation-title"></h2>

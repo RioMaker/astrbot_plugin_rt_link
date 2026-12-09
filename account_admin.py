@@ -20,7 +20,7 @@ if __package__:
         normalize_leaderboard_plans,
     )
     from .medal_art import animation_choices, art_choices
-    from .medals import MedalError
+    from .medals import MEDAL_USER_ACTIONS, MedalError
     from .registered_queries import ACTIONS, EXAMPLES, PARAMETERS, QueryError
     from .service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
     from .source_service import SOURCE_NAMES
@@ -36,7 +36,7 @@ else:
         normalize_leaderboard_plans,
     )
     from medal_art import animation_choices, art_choices
-    from medals import MedalError
+    from medals import MEDAL_USER_ACTIONS, MedalError
     from registered_queries import ACTIONS, EXAMPLES, PARAMETERS, QueryError
     from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
     from source_service import SOURCE_NAMES
@@ -210,7 +210,7 @@ class AccountAdmin:
                 "sources": sources,
             }
 
-    async def users(self, query):
+    async def users(self, query, *, details=True):
         search = str(query.get("q", "")).strip().lower()
         source, status = query.get("source", ""), query.get("status", "all")
         try:
@@ -262,10 +262,16 @@ class AccountAdmin:
                 continue
             filtered.append(owner)
         page = min(page, max(1, math.ceil(len(filtered) / size)))
-        rows = [
-            await self.account(owner, identities, nicknames)
-            for owner in filtered[(page - 1) * size : page * size]
-        ]
+        page_owners = filtered[(page - 1) * size : page * size]
+        if details:
+            rows = [
+                await self.account(owner, identities, nicknames) for owner in page_owners
+            ]
+        else:
+            rows = [
+                {"owner_id": owner, "name": nicknames.get(owner) or owner}
+                for owner in page_owners
+            ]
         return {
             "items": rows,
             "total": len(filtered),
@@ -363,6 +369,7 @@ class AdminAPI:
             ("queries/change", self.change_query, "POST"),
             ("queries/run", self.run_query, "POST"),
             ("medals", self.medals, "GET"),
+            ("medals/users", self.medal_users, "GET"),
             ("medals/change", self.change_medal, "POST"),
             ("medals/animation", self.medal_animation, "GET"),
         ):
@@ -372,6 +379,7 @@ class AdminAPI:
                 administrator=section in {"queries", "medals"},
                 query_keys={
                     "queries/history": {"id"},
+                    "medals/users": {"id", "q", "page"},
                     "medals/animation": {"number"},
                 }.get(endpoint, ()),
             )
@@ -487,8 +495,35 @@ class AdminAPI:
             raise AdminError(str(error)) from error
         return {"image": "data:image/gif;base64," + base64.b64encode(gif).decode("ascii")}
 
+    async def medal_users(self):
+        query = self.web.request.query
+        users = await self.accounts.users(
+            {"q": query.get("q", ""), "page": query.get("page", 1), "page_size": 10},
+            details=False,
+        )
+        try:
+            holders = await self.plugin.service.medals.holders(
+                query.get("id"), [row["owner_id"] for row in users["items"]]
+            )
+        except MedalError as error:
+            raise AdminError(str(error)) from error
+        for row in users["items"]:
+            row["owns_medal"] = row["owner_id"] in holders
+        return users
+
     async def change_medal(self):
         data = await self._json_body()
+        if data.get("action") in MEDAL_USER_ACTIONS:
+            owner = data.get("owner_id")
+            if (
+                not isinstance(owner, str)
+                or not 1 <= len(owner) <= 200
+                or owner == BOT_OWNER_ID
+            ):
+                raise AdminError("用户 ID 无效。")
+            _, _, _, owners = await self.accounts.identities()
+            if owner not in owners:
+                raise AdminError("用户不存在。", 404)
         try:
             result = await self.plugin.service.medals.manage(data)
         except MedalError as error:
@@ -499,8 +534,16 @@ class AdminAPI:
             "update": "勋章已修改。",
             "grant": f"本次新增 {affected} 位持有者。",
             "revoke": f"已收回 {affected} 枚勋章。",
+            "grant_user": "已向该用户发放勋章。"
+            if affected
+            else "该用户已持有这枚勋章。",
+            "revoke_user": "已收回该用户的勋章。"
+            if affected
+            else "该用户当前未持有这枚勋章。",
             "delete": f"勋章已删除，已清除 {affected} 条持有记录。",
-            "animation": "勋章动画已保存。" if data.get("template") else "勋章动画已关闭。",
+            "animation": "勋章动画已保存。"
+            if data.get("template")
+            else "勋章动画已关闭。",
         }[data["action"]]
         return {**result, "message": message}
 

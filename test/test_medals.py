@@ -276,6 +276,55 @@ def test_binding_backfill_revoke_and_delete_survive_restart(system):
     asyncio.run(run())
 
 
+def test_single_player_revoke_survives_automatic_awards_and_restart(
+    system, monkeypatch
+):
+    monkeypatch.setattr(medal_art, "render_animation", lambda icon, _: icon.encode())
+
+    async def run():
+        router, _, _ = system
+        assert await router.medals.backfill() == 1
+        assert (await router.bind("other", "tk_test", "001234"))[0]
+        sync = (await router.medals.manage(definition("sync", 1)))["id"]
+        await router.medals.manage(
+            {"action": "animation", "id": "bound", "template": "gold_toss"}
+        )
+        for owner in ("qq", "other"):
+            await router.medals.after_sync(owner, None)
+            assert await router.medals.player_animation("1", owner) == b"bound"
+        other_awards = await owned(router, "other")
+
+        for medal_id in ("bound", sync):
+            revoke = {"action": "revoke_user", "id": medal_id, "owner_id": "qq"}
+            assert (await router.medals.manage(revoke))["affected"] == 1
+            assert (await router.medals.manage(revoke))["affected"] == 0
+        with pytest.raises(MedalError, match="还没有获得"):
+            await router.medals.player_animation("1", "qq")
+        assert await router.medals.player_animation("1", "other") == b"bound"
+
+        router = restart(router)
+        assert await router.medals.backfill() == 0
+        assert (await router.bind_sakura("qq", "s" * 48))[0]
+        await router.medals.after_sync("qq", None)
+        for medal_id in ("bound", sync):
+            result = await router.medals.manage({"action": "grant", "id": medal_id})
+            assert result["affected"] == 0
+        assert not await owned(router)
+        assert await owned(router, "other") == other_awards
+        assert all(medal["enabled"] for medal in await router.medals.catalog())
+
+        await router.medals.manage(
+            {"action": "grant_user", "id": "bound", "owner_id": "qq"}
+        )
+        assert (await owned(router))["bound"]["serial"] == 3
+        assert await router.medals.player_animation("1", "qq") == b"bound"
+        await router.medals.manage({"action": "delete", "id": sync})
+        with router.medals.db.transaction() as conn:
+            assert not conn.execute("SELECT 1 FROM medal_revocations").fetchall()
+
+    asyncio.run(run())
+
+
 def test_event_snapshot_is_global_and_unbinding_preserves_awards(system):
     async def run():
         router, _, _ = system

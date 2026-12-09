@@ -379,7 +379,7 @@ function ownedMedals({ medals = [], arts = [], medals_error }) {
 
 const medalDialog = $("medal-dialog"), medalForm = $("medal-form");
 const medalList = $("medal-list"), newMedal = $("new-medal");
-const medalActions = { create: "新建勋章", update: "修改", animation: "动画", grant: "发放", revoke: "收回", delete: "删除" };
+const medalActions = { create: "新建勋章", update: "修改", grant: "批量发放", revoke: "全部收回", delete: "删除" };
 let medalsBusy = false;
 let catalogView = {};
 
@@ -393,9 +393,13 @@ function medalCard(medal, arts, templates) {
   card.append(header, el("p", "medal-rule", medalRule(medal)));
   if (medal.description) card.append(el("p", "muted", medal.description));
   const actions = el("div", "actions");
-  for (const [action, style] of [["grant", ""], ["update", "secondary"], ["animation", "secondary"], ["revoke", "secondary"], ["delete", "danger"]]) {
-    const open = action === "animation" ? () => openMedalAnimation(medal, templates) : () => openMedal(action, medal, arts);
-    actions.append(button(medalActions[action], style, open));
+  actions.append(
+    button(medalActions.update, "secondary", () => openMedal("update", medal, arts)),
+    button("动画", "secondary", () => openMedalAnimation(medal, templates)),
+    button("单人管理", "", () => openMedalUsers(medal)),
+  );
+  for (const [action, style] of [["grant", "secondary"], ["revoke", "secondary"], ["delete", "danger"]]) {
+    actions.append(button(medalActions[action], style, () => openMedal(action, medal, arts)));
   }
   card.append(actions);
   return card;
@@ -441,9 +445,9 @@ function updateMedalFields() {
   enabled.parentElement.hidden = kind.value === "event";
   $("medal-help").textContent = {
     bound: "启用后，新绑定用户可自动获得勋章。已有绑定也会补发。",
-    rating: "任一已绑定来源的 Rating 达标即可获得。可用「发放」为已达标用户补发。",
+    rating: "任一已绑定来源的 Rating 达标即可获得。可用「批量发放」为已达标用户补发。",
     sync: "从启用勋章系统起，合计各来源成功同步次数，包含定时同步。读取缓存不计入。",
-    event: "保存后点击「发放」，统一发给当时已绑定的用户。",
+    event: "保存后，可为单个用户发放，也可批量发给当时已绑定的用户。",
   }[kind.value];
 }
 
@@ -485,7 +489,7 @@ function openMedal(action, medal, arts) {
   } else {
     const event = medal.kind === "event";
     $("medal-confirm").textContent = {
-      grant: `统一发给符合条件的已绑定用户（${medalRule(medal)}），每人仅持有一枚。${!event && !medal.enabled ? "本次发放将恢复自动发放。" : ""}`,
+      grant: `批量发给符合条件的已绑定用户（${medalRule(medal)}），跳过已单独收回的用户。${!event && !medal.enabled ? "本次发放将恢复自动发放。" : ""}`,
       revoke: `将从全部 ${medal.holder_count} 名持有者的档案中收回这枚勋章。${event ? "" : "同时暂停自动发放。"}保留勋章定义。`,
       delete: `将永久删除勋章和全部 ${medal.holder_count} 名持有者的获得记录。此操作无法撤销。`,
     }[action];
@@ -521,6 +525,98 @@ function openMedal(action, medal, arts) {
 }
 $("medal-cancel").onclick = () => medalDialog.close();
 medalDialog.oncancel = event => { if (medalsBusy) event.preventDefault(); };
+
+const medalUsersDialog = $("medal-users-dialog");
+const medalUsersControls = $("medal-users-controls");
+const medalUsersSearch = $("medal-users-search");
+const medalUserForm = $("medal-user-form");
+const medalUsersNotice = "medal-users-notice";
+
+function openMedalUsers(medal) {
+  const picker = medalUserForm.elements.owner_id;
+  const submit = $("medal-user-submit"), pager = $("medal-users-pager");
+  const previous = $("medal-users-prev"), next = $("medal-users-next");
+  let users = [], query = "", page = 1, lastChange = "";
+  const selected = () => users.find(user => user.owner_id === picker.value);
+
+  function updateSelection() {
+    const user = selected();
+    submit.disabled = !user;
+    submit.textContent = user?.owns_medal ? "确认收回" : "确认发放";
+    submit.classList.toggle("danger", Boolean(user?.owns_medal));
+    $("medal-user-effect").hidden = !user?.owns_medal;
+  }
+
+  function renderOptions() {
+    picker.replaceChildren(new Option(users.length ? "请选择用户" : "暂无匹配用户", ""));
+    for (const { owner_id, name, owns_medal } of users) {
+      const label = name && name !== owner_id ? `${name}（${owner_id}）` : owner_id;
+      picker.add(new Option(`${label} · ${owns_medal ? "已持有" : "未持有"}`, owner_id));
+    }
+    picker.disabled = !users.length;
+    updateSelection();
+  }
+
+  async function loadPage(search, requestedPage) {
+    if (medalUsersControls.disabled) return;
+    medalUsersControls.disabled = true;
+    notice("正在查找用户…", false, medalUsersNotice);
+    try {
+      const result = await api("medals/users", { id: medal.id, q: search, page: requestedPage });
+      users = result.items;
+      query = search;
+      page = result.page;
+      const pages = Math.max(1, Math.ceil(result.total / result.page_size));
+      previous.disabled = page <= 1;
+      next.disabled = page >= pages;
+      pager.hidden = pages === 1;
+      $("medal-users-page").textContent = `第 ${page} / ${pages} 页`;
+      renderOptions();
+      notice("", false, medalUsersNotice);
+    } catch (error) {
+      notice(error.message || "读取用户失败，请重试。", true, medalUsersNotice);
+    } finally {
+      medalUsersControls.disabled = false;
+    }
+  }
+
+  $("medal-users-title").textContent = `${medal.name} · 单人管理`;
+  medalUsersSearch.reset();
+  picker.replaceChildren(new Option("请选择用户", ""));
+  picker.disabled = pager.hidden = true;
+  updateSelection();
+  picker.onchange = updateSelection;
+  medalUsersSearch.onsubmit = event => {
+    event.preventDefault();
+    return loadPage(medalUsersSearch.elements.q.value.trim(), 1);
+  };
+  previous.onclick = () => loadPage(query, page - 1);
+  next.onclick = () => loadPage(query, page + 1);
+  medalUserForm.onsubmit = async event => {
+    event.preventDefault();
+    const user = selected();
+    if (medalUsersControls.disabled || !user) return;
+    const action = user.owns_medal ? "revoke_user" : "grant_user";
+    medalUsersControls.disabled = true;
+    notice("正在保存…", false, medalUsersNotice);
+    try {
+      const { message } = await bridge.apiPost("admin/medals/change", { action, id: medal.id, owner_id: user.owner_id });
+      user.owns_medal = action === "grant_user";
+      lastChange = message;
+      renderOptions();
+      notice(message, false, medalUsersNotice);
+    } catch (error) {
+      notice(error.message || "勋章操作失败，请重试。", true, medalUsersNotice);
+    } finally {
+      medalUsersControls.disabled = false;
+    }
+  };
+  medalUsersDialog.onclose = () => { if (lastChange) loadMedals(lastChange); };
+  medalUsersDialog.showModal();
+  return loadPage("", 1);
+}
+$("medal-users-close").onclick = () => medalUsersDialog.close();
+medalUsersDialog.oncancel = event => { if (medalUsersControls.disabled) event.preventDefault(); };
 
 const animationDialog = $("medal-animation-dialog");
 const animationForm = $("medal-animation-form");

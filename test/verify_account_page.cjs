@@ -52,6 +52,7 @@ async function main() {
         { id: "sync", name: "坚持练习", description: "累计同步 20 次成绩。", kind: "sync", threshold: 20, icon: "sync", enabled: false, holder_count: 0 },
       ].map((item, index) => ({ ...item, number: String(index + 1), animation_template: "" }));
       rows[0].medals = [ { ...items[0], serial: 1, awarded_at: "2026-10-30T02:32:00Z" } ];
+      rows[1].medals = [ { ...items[1], serial: 1, awarded_at: "2026-10-30T03:32:00Z" } ];
       const collection = Array.from({length: 101}, (_, i) => {
         const kind = ["event", "rating", "sync"][i % 3];
         const name = ["鼓友祭", "突破目标", "坚持练习"][i % 3];
@@ -89,6 +90,15 @@ async function main() {
             const medal = items.find(item => item.number === query.number);
             if (!medal?.animation_template) throw new Error("尚未配置动画");
             return { image: animationGif };
+          }
+          if (endpoint === "admin/medals/users") {
+            const matching = rows.filter(row => [row.name, row.owner_id, "001234"].some(v => v.includes(query.q)));
+            const pageSize = 10, page = Math.min(query.page, Math.max(1, Math.ceil(matching.length / pageSize)));
+            const users = matching.slice((page - 1) * pageSize, page * pageSize);
+            return clone({ items: users.map(row => ({
+              owner_id: row.owner_id, name: row.name,
+              owns_medal: Boolean(row.medals?.some(medal => medal.id === query.id)),
+            })), total: matching.length, page, page_size: pageSize });
           }
           if (endpoint === "admin/settings") return clone(settings);
           if (endpoint === "admin/groups") {
@@ -144,6 +154,19 @@ async function main() {
             if (action === "grant" || action === "revoke") {
               item.holder_count = action === "grant" ? 26 : 0;
               item.enabled = action === "grant";
+            }
+            if (action === "grant_user" || action === "revoke_user") {
+              const row = rows.find(user => user.owner_id === data.owner_id);
+              const prior = row.medals || [];
+              const owned = prior.find(medal => medal.id === item.id);
+              if (action === "grant_user" && !owned) {
+                item.holder_count += 1;
+                row.medals = [...prior, { ...item, serial: item.holder_count, awarded_at: "2026-11-01T02:32:00Z" }];
+              } else if (action === "revoke_user" && owned) {
+                item.holder_count -= 1;
+                row.medals = prior.filter(medal => medal.id !== item.id);
+              }
+              return { message: action === "grant_user" ? "已向该用户发放勋章。" : "已收回该用户的勋章。" };
             }
             if (action === "delete") items.splice(items.indexOf(item), 1);
             return { message: "勋章操作完成" };
@@ -382,10 +405,10 @@ async function main() {
       action: "update", id: "created", name: "冬日祭", description: "活动期间达成目标。",
       icon: "rating", kind: "rating", threshold: 9.25, enabled: true,
     });
-    await actionButton("发放").click();
+    await actionButton("批量发放").click();
     await submitMedal.click();
     await created.getByText("26 人持有").waitFor();
-    await actionButton("收回").click();
+    await actionButton("全部收回").click();
     assert.match(await editor.innerText(), /全部 26 名持有者/);
     await submitMedal.click();
     await created.getByText("已暂停").waitFor();
@@ -398,6 +421,59 @@ async function main() {
     assert.deepEqual(await page.evaluate(() => window.medalAudit.slice(3)), [
       { action: "grant", id: "created" }, { action: "revoke", id: "created" }, { action: "delete", id: "created" },
     ]);
+
+    const ratingCard = cards.filter({ has: page.getByRole("heading", { name: "更上一层", exact: true }) });
+    const openUsers = () => ratingCard.getByRole("button", { name: "单人管理", exact: true }).click();
+    const medalUsers = page.locator("#medal-users-dialog");
+    const userPicker = medalUsers.getByLabel("用户", { exact: true });
+    const userSearch = medalUsers.getByLabel("搜索用户", { exact: true });
+    const doSearch = medalUsers.getByRole("button", { name: "搜索", exact: true });
+    const closeUsers = medalUsers.getByRole("button", { name: "关闭", exact: true });
+    const grantUser = medalUsers.getByRole("button", { name: "确认发放", exact: true });
+    const revokeUser = medalUsers.getByRole("button", { name: "确认收回", exact: true });
+    const playerOption = userPicker.locator('option[value="33000001"]');
+    await openUsers();
+    await medalUsers.getByText("第 1 / 3 页").waitFor();
+    assert.equal(await grantUser.isEnabled(), false);
+    await medalUsers.getByRole("button", { name: "下一页", exact: true }).click();
+    await medalUsers.getByText("第 2 / 3 页").waitFor();
+    await userSearch.fill("不存在的用户");
+    await doSearch.click();
+    await userPicker.locator("option").filter({ hasText: "暂无匹配用户" }).waitFor({ state: "attached" });
+    assert.equal(await userPicker.isEnabled(), false);
+    await userSearch.fill("太鼓玩家");
+    await doSearch.click();
+    await playerOption.waitFor({ state: "attached" });
+    assert.match(await playerOption.textContent(), /太鼓玩家（33000001） · 未持有/);
+    assert.equal(await userPicker.locator("option").count(), 2);
+    await userPicker.selectOption("33000001");
+    assert(await medalUsers.evaluate(node => node.scrollWidth <= node.clientWidth));
+    await medalUsers.screenshot({ path: path.join(output, "medal-users-mobile-dark.png") });
+    await page.evaluate(() => { window.failMedalChange = true; });
+    await grantUser.click();
+    await medalUsers.getByText("勋章保存失败").waitFor();
+    assert.equal(await userPicker.inputValue(), "33000001");
+    await grantUser.click();
+    await medalUsers.getByText("已向该用户发放勋章。").waitFor();
+    assert.match(await playerOption.textContent(), /已持有$/);
+    assert.equal(await grantUser.isEnabled(), false);
+    assert.deepEqual(await page.evaluate(() => window.medalAudit.at(-1)), {
+      action: "grant_user", id: "rating", owner_id: "33000001",
+    });
+    await closeUsers.click();
+    await ratingCard.getByText("13 人持有").waitFor();
+    await openUsers();
+    await userPicker.selectOption("33000001");
+    await medalUsers.getByText("收回后需再次单独发放。").waitFor();
+    await revokeUser.click();
+    await medalUsers.getByText("已收回该用户的勋章。").waitFor();
+    assert.match(await playerOption.textContent(), /未持有$/);
+    assert.match(await userPicker.locator('option[value="33000002"]').textContent(), /已持有$/);
+    assert.deepEqual(await page.evaluate(() => window.medalAudit.at(-1)), {
+      action: "revoke_user", id: "rating", owner_id: "33000001",
+    });
+    await closeUsers.click();
+    await ratingCard.getByText("12 人持有").waitFor();
 
     const openAnimation = name => cards.filter({ has: page.getByRole("heading", { name, exact: true }) })
       .getByRole("button", { name: "动画", exact: true }).click();

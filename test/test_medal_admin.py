@@ -14,7 +14,8 @@ from test_command_dispatch import main, mock
 from test_sources import setup_services
 
 import medal_art
-from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA
+from account_identity import BOT_OWNER_ID
+from service import RATING_ALGORITHM_VERSION, RATING_CACHE_SCHEMA, MemoryBindingsStore
 
 
 @pytest.fixture
@@ -36,12 +37,13 @@ def dashboard(tmp_path):
             service.db.close()
 
 
-def test_medal_management_is_global_and_requires_dashboard_admin(dashboard):
+def test_medal_management_requires_dashboard_admin(dashboard):
     async def run():
         router, request, handlers = dashboard
         await router.medals.backfill()
-        read, change, preview = (
-            handlers[key] for key in ("medals", "medals/change", "medals/animation")
+        read, change, preview, users = (
+            handlers[key]
+            for key in ("medals", "medals/change", "medals/animation", "medals/users")
         )
         request.raw = b'{"action":"revoke","id":"bound"}'
         for username, status in [(None, 401), ("api_key:admin", 403), ("guest", 403)]:
@@ -49,11 +51,13 @@ def test_medal_management_is_global_and_requires_dashboard_admin(dashboard):
             assert (await read())[1] == status
             assert (await change())[1] == status
             assert (await preview())[1] == status
+            assert (await users())[1] == status
         request.username = "admin"
         request.query = {"owner_id": "qq"}
         assert (await read())[1] == 400
         assert (await change())[1] == 400
         assert (await preview())[1] == 400
+        assert (await users())[1] == 400
         request.query = {}
         for data in [
             {"action": "revoke", "id": "bound", "owner_id": "qq"},
@@ -90,6 +94,75 @@ def test_medal_management_is_global_and_requires_dashboard_admin(dashboard):
             "event",
         }
         assert "qq" not in json.dumps(catalog["items"])
+
+    asyncio.run(run())
+
+
+def test_dashboard_searches_known_players_and_changes_one_award(dashboard):
+    async def run():
+        router, request, handlers = dashboard
+        router.known_store = MemoryBindingsStore(
+            {
+                "qq": {"nickname": "太鼓玩家"},
+                "former": {"nickname": "老玩家"},
+                BOT_OWNER_ID: {"nickname": "可可子"},
+            }
+        )
+        medal_id = (
+            await router.medals.manage(
+                {
+                    "action": "create",
+                    "kind": "sync",
+                    "name": "坚持练习",
+                    "icon": "sync",
+                    "description": "",
+                    "threshold": 20,
+                    "enabled": False,
+                }
+            )
+        )["id"]
+
+        async def search(query):
+            request.query = {"id": medal_id, "q": query}
+            result, status, _ = await handlers["medals/users"]()
+            assert status == 200
+            return result["items"]
+
+        async def change(action, owner, **extra):
+            request.query = {}
+            body = {"action": action, "id": medal_id, "owner_id": owner, **extra}
+            request.raw = json.dumps(body).encode()
+            return await handlers["medals/change"]()
+
+        former = {"owner_id": "former", "name": "老玩家", "owns_medal": False}
+        assert await search("老玩家") == [former]
+        assert await search("可可子") == []
+        assert (await change("grant_user", "missing"))[1] == 404
+        assert (await change("grant_user", BOT_OWNER_ID))[1] == 400
+        assert (await change("grant_user", ["former"]))[1] == 400
+        assert (await change("grant_user", "former", owners=["qq"]))[1] == 400
+
+        result, status, _ = await change("grant_user", "former")
+        assert status == 200 and result["affected"] == 1
+        assert (await change("grant_user", "former"))[0]["affected"] == 0
+        assert await search("former") == [{**former, "owns_medal": True}]
+        assert await search("001234") == [
+            {"owner_id": "qq", "name": "太鼓玩家", "owns_medal": False}
+        ]
+        request.query = {"owner_id": "former"}
+        profile, status, _ = await handlers["account"]()
+        assert status == 200
+        assert [(item["id"], item["serial"]) for item in profile["medals"]] == [
+            (medal_id, 1)
+        ]
+        medal = (await router.medals.catalog())[1]
+        assert medal["holder_count"] == 1 and not medal["enabled"]
+
+        result, status, _ = await change("revoke_user", "former")
+        assert status == 200 and result["affected"] == 1
+        assert await search("former") == [former]
+        request.query = {"id": "deleted"}
+        assert (await handlers["medals/users"]())[1] == 400
 
     asyncio.run(run())
 
