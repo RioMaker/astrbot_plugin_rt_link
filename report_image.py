@@ -17,9 +17,9 @@ from statistics import median
 from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont
 
 if __package__:
-    from .rating import MAX_PLAYER_RATING, TOTAL_RT_DIGITS, best20_count_label, format_total_rt
+    from .rating import MAX_PLAYER_RATING, best20_count_label, format_total_rt
 else:
-    from rating import MAX_PLAYER_RATING, TOTAL_RT_DIGITS, best20_count_label, format_total_rt
+    from rating import MAX_PLAYER_RATING, best20_count_label, format_total_rt
 
 WIDTH, HEIGHT = 1440, 2720
 MAX_RATING = MAX_PLAYER_RATING
@@ -280,15 +280,13 @@ def draw_delta_badge(
     draw, delta, x, y, size=14, dark=False, align="left", *, base_color=None, digits=2
 ):
     """A plain signed superscript without a background; return its layout bounds."""
-    if (
-        delta is None
-        or not math.isfinite(float(delta))
-        or round(float(delta), digits) == 0
-    ):
+    if delta is None or not math.isfinite(float(delta)):
         return None
-    delta = round(float(delta), digits)
-    label = format_total_rt(delta, signed=True) if digits == TOTAL_RT_DIGITS else f"{delta:+.{digits}f}"
-    if delta > 0:
+    label = format_total_rt(delta, signed=True) if digits == 2 else f"{float(delta):+.{digits}f}"
+    displayed = float(label)
+    if displayed == 0:
+        return None
+    if displayed > 0:
         base_color = base_color or ("#8fe1c4" if dark else "#236f63")
     else:
         base_color = "#e9a09a" if dark else "#b94330"
@@ -407,7 +405,6 @@ def _draw_hero(draw, data):
         True,
         "center",
         base_color="#ffffff",
-        digits=TOTAL_RT_DIGITS,
     )
     _text(draw, f"/ {MAX_RATING:.2f}", 265, 355, 16, "#8f9ca8", False, "center")
     _box(draw, 108, 426, 314, 36, "#26313d", radius=18)
@@ -449,7 +446,7 @@ def _draw_galaxy(image, draw, data):
         draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=planet["color"])
     _planet_glow(image, cx, cy, 38, data["stage"]["color"])
     draw.ellipse((cx - 39, cy - 39, cx + 39, cy + 39), fill=data["stage"]["color"])
-    _text(draw, _fixed(data["rating"]), cx, cy - 15, 22, INK, True, "center")
+    _text(draw, format_total_rt(data["rating"]), cx, cy - 15, 22, INK, True, "center")
     draw_delta_badge(
         draw,
         data.get("updateDelta"),
@@ -458,7 +455,6 @@ def _draw_galaxy(image, draw, data):
         14,
         True,
         base_color=data["stage"]["color"],
-        digits=TOTAL_RT_DIGITS,
     )
     _box(draw, 106, 1142, 570, 58, "#101722", "#36475c", radius=14)
     _text(draw, f"阶段 {data['stage']['label']}", 128, 1158, 14, data["stage"]["color"], True)

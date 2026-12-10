@@ -1197,7 +1197,7 @@ class ScoreService:
                 lines.append(
                     "  {}：Rating {}｜精度 {:.1f}%｜定数 {}｜评价 {}｜最高分 {}｜全连 {}｜咚大福 {}".format(
                         difficulty_label(r.get("level")),
-                        round(r.get("rating") or 0, 2),
+                        rating_mod.format_total_rt(r["rating"]),
                         (r.get("accuracy") or 0) * 100,
                         r.get("constant") or r.get("aiConstant"),
                         _rank_text(r.get("bestScoreRank")),
@@ -1215,7 +1215,7 @@ class ScoreService:
         parts = []
         for key, name in names.items():
             if key in summary:
-                parts.append(f"{name} {summary[key]}")
+                parts.append(f"{name} {rating_mod.format_total_rt(summary[key])}")
         return "｜".join(parts)
 
     async def get_rating_text(self, qq) -> str:
@@ -1375,10 +1375,10 @@ class ScoreService:
         summary = analysis["summary"]
         fa = analysis["featureAbility"]
         strengths = "、".join(
-            f"{rating_mod.AI_DIMENSION_NAMES.get(f['key'], f['key'])} {f['score']}" for f in fa["strengths"]
+            f"{rating_mod.AI_DIMENSION_NAMES.get(f['key'], f['key'])} {rating_mod.format_total_rt(f['score'])}" for f in fa["strengths"]
         ) or "样本不足"
         weaknesses = "、".join(
-            f"{rating_mod.AI_DIMENSION_NAMES.get(f['key'], f['key'])} {f['score']}" for f in fa["weaknesses"]
+            f"{rating_mod.AI_DIMENSION_NAMES.get(f['key'], f['key'])} {rating_mod.format_total_rt(f['score'])}" for f in fa["weaknesses"]
         ) or "样本不足"
         records = self._records(analysis)
         full_combo = sum(1 for r in records if (r.get("fullComboCount") or 0) > 0)
@@ -1407,7 +1407,7 @@ class ScoreService:
             compound = "含复合" if (c.get("compoundRatio") or 0) > 0.5 else ""
             refs = "、".join(f"《{b['title']}》" for b in c.get("best", [])[:3])
             lines.append(
-                f"  {pattern} @{bpm}BPM{compound}：处理 Rating {c['score']}（{c['charts']} 张）"
+                f"  {pattern} @{bpm}BPM{compound}：处理 Rating {rating_mod.format_total_rt(c['score'])}（{c['charts']} 张）"
                 + (f"｜参考曲目：{refs}" if refs else "")
             )
         if rare:
@@ -1416,7 +1416,7 @@ class ScoreService:
             for c in rare[:5]:
                 coverage = float(c.get("catalogCoverage") or 0) * 100
                 lines.append(
-                    f"  {c.get('pattern')} @{c.get('bpmBand')}BPM：处理 Rating {c.get('score')}"
+                    f"  {c.get('pattern')} @{c.get('bpmBand')}BPM：处理 Rating {rating_mod.format_total_rt(c.get('score'))}"
                     f"（个人 {c.get('charts')} 张｜全库 {coverage:.2f}%）"
                 )
         return "\n".join(lines)
@@ -1606,7 +1606,7 @@ class ScoreService:
 
         bits = [
             head,
-            f"Rating {round(row.get('rating') or 0, 2)}",
+            f"Rating {rating_mod.format_total_rt(row.get('rating') or 0)}",
             f"分数 {row.get('highScore')}",
             f"评价 {_rank_text(row.get('bestScoreRank'))}",
             f"精度 {(row.get('accuracy') or 0) * 100:.2f}%",
@@ -1728,11 +1728,11 @@ class ScoreService:
             for r in recs:
                 ai = r.get("aiV2") or {}
                 dims = "｜".join(
-                    f"{rating_mod.AI_DIMENSION_NAMES[k]} {round(v, 2)}"
+                    f"{rating_mod.AI_DIMENSION_NAMES[k]} {rating_mod.format_total_rt(v)}"
                     for k, v in ai.items() if k in rating_mod.AI_DIMENSION_NAMES
                 )
                 lines.append(
-                    f"  {difficulty_label(r.get('level'))}：Rating {round(r.get('rating') or 0,2)}｜精度 {(r.get('accuracy') or 0)*100:.1f}%｜定数 {r.get('constant')}"
+                    f"  {difficulty_label(r.get('level'))}：Rating {rating_mod.format_total_rt(r.get('rating') or 0)}｜精度 {(r.get('accuracy') or 0)*100:.1f}%｜定数 {r.get('constant')}"
                 )
                 lines.append(f"      七维：{dims}")
         return "\n".join(lines)

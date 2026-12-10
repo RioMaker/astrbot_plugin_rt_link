@@ -42,7 +42,7 @@ async function main() {
         const active = row.sources.find((s) => s.source === row.current_source);
         return { ...row, bound_sources: row.sources.filter((s) => s.bound).map((s) => s.source), last_sync_at: row.sources.find((s) => s.last_sync_at)?.last_sync_at || null, rating: active.rating, rating_at: active.rating_at, rating_state: active.rating_state };
       };
-      const rows = Array.from({ length: 26 }, (_, i) => derive({ owner_id: String(33000001 + i), name: String(33000001 + i), is_bot: false, current_source: i % 2 ? "sakura" : "kinoko", sources: [source("kinoko", i % 3 !== 0, 9.31), source("sakura", i % 3 !== 2, i === 1 ? 0 : 8.72)] }));
+      const rows = Array.from({ length: 26 }, (_, i) => derive({ owner_id: String(33000001 + i), name: String(33000001 + i), is_bot: false, current_source: i % 2 ? "sakura" : "kinoko", sources: [source("kinoko", i % 3 !== 0, 9.30678), source("sakura", i % 3 !== 2, i === 1 ? 0 : 8.72)] }));
       rows[0].name = "太鼓玩家";
       rows[0].sources[1].binding_origin = { kind: "private", group_id: "44556677", group_name: "太鼓练习群" };
       rows[1].sources[0].binding_origin = { kind: "dashboard" };
@@ -101,7 +101,7 @@ async function main() {
               captured_at: `2026-12-${day}T16:20:10Z`, rating, delta, legacy,
             });
             const items = query.before ? [point("01", 9.03, null, true)] : [
-              point("06", 9.15, -0.05), point("05", 9.20, 0), point("04", 9.20, 0.10),
+              point("06", 9.15456, -0.04519), point("05", 9.19975, -0.00025), point("04", 9.20, 0.10),
               point("03", 9.10, null), point("02", null, null),
             ];
             return { series, selected, items, next_before: query.before ? null : "42" };
@@ -242,7 +242,8 @@ async function main() {
     assert.match(await page.locator("tbody tr").first().innerText(), /太鼓练习群\s+群号 44556677 · 私聊绑定/);
     assert.match(await page.locator("tbody tr").nth(1).innerText(), /管理页绑定/);
     assert.match(await page.locator("tbody tr").nth(2).innerText(), /未记录/);
-    assert((await page.locator("tbody .rating").allTextContents()).includes("0.00"));
+    const accountRatings = await page.locator("tbody .rating").allTextContents();
+    assert(accountRatings.includes("0.00") && accountRatings.includes("9.31"));
     assert.match(await page.locator("#users-body").innerText(), /暂无可评级成绩/);
     assert.match(await page.locator("#users-body").innerText(), /2026\/10\/30 10:32/);
     await page.screenshot({ path: path.join(output, "users.png"), fullPage: true });
@@ -573,7 +574,10 @@ async function main() {
     await history.getByRole("img", { name: "历史 RTLink 综合 Rating 曲线" }).waitFor();
     assert.equal(await history.locator("svg circle").count(), 4);
     assert.match((await historyRows.first().innerText()).replace(/\s+/g, " "), /2026\/12\/07 00:20:10 9\.15/);
+    assert.deepEqual(await historyRows.locator("td:nth-child(2)").allTextContents(), ["9.15", "9.20", "9.20", "9.10", "暂无可评级成绩"]);
     assert.deepEqual(await historyRows.locator("td:nth-child(3)").allTextContents(), ["-0.05", "0.00", "+0.10", "基线", "—"]);
+    assert.equal(await historyRows.nth(1).locator("td:nth-child(3)").getAttribute("class"), null);
+    assert.match(await history.locator("svg circle title").last().textContent(), / · 9\.15 · -0\.05$/);
     assert(await history.evaluate(node => node.scrollWidth <= node.clientWidth));
     assert(await history.locator(".rating-history-table").evaluate(node => node.scrollWidth <= node.clientWidth));
     await history.screenshot({ path: path.join(output, "rating-history-mobile-dark.png") });

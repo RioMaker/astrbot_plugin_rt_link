@@ -81,7 +81,7 @@ def player_brief(analysis):
         f"{clean(c.get('pattern'))}@{clean(c.get('bpmBand'))}（{c['charts']} 张样本）"
         for c in weak
     ) or "节奏弱项样本不足（每项至少 3 张）"
-    return (f"玩家：Rating {summary.get('rating', 0)}，已评级 {len(rows)} 张鬼/里谱面。\n"
+    return (f"玩家：Rating {rating.format_total_rt(summary.get('rating', 0))}，已评级 {len(rows)} 张鬼/里谱面。\n"
             f"主要节奏弱项：{detail}")
 
 
@@ -89,13 +89,13 @@ def overview(analysis):
     summary = analysis.get("summary") or {}
     rows = analysis.get("records") or []
     blocks = ["能力：" + "；".join(
-        f"{rating.AI_DIMENSION_NAMES[key]} {summary[key]}"
+        f"{rating.AI_DIMENSION_NAMES[key]} {rating.format_total_rt(summary[key])}"
         for key in rating.AI_DIMENSIONS[1:] if key in summary
     )]
     for kind, name in (("strengths", "强项"), ("weaknesses", "弱项")):
         items = (analysis.get("featureAbility") or {}).get(kind) or []
         blocks.append(name + "：" + ("；".join(
-            f"{rating.AI_DIMENSION_NAMES.get(c['key'], c['key'])} {c.get('score')}"
+            f"{rating.AI_DIMENSION_NAMES.get(c['key'], c['key'])} {rating.format_total_rt(c.get('score'))}"
             for c in items[:2]
         ) or "样本不足"))
     blocks.append(f"全连 {sum(bool(r.get('fullComboCount') or r.get('dondafulComboCount')) for r in rows)} 张；"

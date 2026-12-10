@@ -5,6 +5,7 @@ import copy
 import re
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -36,7 +37,7 @@ def material():
             })
     weak = {**cell, "charts": 8, "rarity": "common", "score": 12.}
     analysis = {
-        "records": rows, "summary": {"rating": 12., "hitPrecision": 11.5},
+        "records": rows, "summary": {"rating": 10.34678, "hitPrecision": 11.5},
         "meta": {"provider": "菌菌", "server": "cn"},
         "profileSyncedAt": "2026-10-25T00:00:00+00:00",
         "featureAbility": {"strengths": [], "weaknesses": []},
@@ -52,12 +53,27 @@ def recommend(goal="general", **kwargs):
     return coach.recommendations(analysis, charts, {}, {}, goal=goal, **kwargs)
 
 
+def test_sync_rating_and_profile_replies_format_the_cached_total():
+    analysis, charts = material()
+    service = ScoreService(MemoryBindingsStore(), lambda _: None, charts)
+    service._sync = AsyncMock(return_value=(True, "", analysis))
+    service._get_analysis = AsyncMock(return_value=(analysis, ""))
+    _, sync_message = asyncio.run(service.force_update("qq"))
+    for text in (
+        sync_message,
+        asyncio.run(service.get_rating_text("qq")),
+        asyncio.run(service.get_profile_text("qq")),
+    ):
+        assert "综合 Rating 10.35" in text
+        assert "10.34678" not in text
+
+
 @pytest.mark.parametrize("goal", ["general", "weakness", "accuracy", "full_combo", "score_rank"])
 def test_recommend_five_with_self_contained_evidence(goal):
     text = recommend(goal)
     assert len(re.findall(r"^\d\. ", text, re.M)) == 5
     assert "本次返回 5 首" in text
-    assert "Rating 12.0" in text and "同步时间 2026-10-25" in text
+    assert "Rating 10.35，" in text and "同步时间 2026-10-25" in text
     assert "依据" in text and "目标" in text
     assert "过关概率" in text
     assert len(text) <= coach.MAX_CHARS

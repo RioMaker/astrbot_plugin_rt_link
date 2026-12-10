@@ -10,13 +10,15 @@ const chartTime = new Intl.DateTimeFormat("zh-CN", {
   hourCycle: "h23",
 });
 
-const rtNumber = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 5 });
+const rtDigits = { minimumFractionDigits: 2, maximumFractionDigits: 2 };
+const rtNumber = new Intl.NumberFormat("zh-CN", rtDigits);
+const rtChange = new Intl.NumberFormat("zh-CN", { ...rtDigits, signDisplay: "exceptZero" });
 export function formatTotalRt(value) { return rtNumber.format(value); }
 
 function deltaText(point) {
   if (point.rating === null) return "—";
   if (point.delta === null) return "基线";
-  return (point.delta > 0 ? "+" : "") + formatTotalRt(point.delta);
+  return rtChange.format(point.delta);
 }
 
 function svgNode(tag, attributes, text) {
@@ -43,7 +45,7 @@ function renderChart(container, items) {
   const dateFormat = end - start < 86400000 ? chartTime : chartDate;
   const min = Math.min(...ratings);
   const max = Math.max(...ratings);
-  const pad = max === min ? 0.02 : Math.max(0.00001, (max - min) * 0.14);
+  const pad = Math.max(0.02, (max - min) * 0.14);
   const low = Math.max(0, min - pad);
   const high = max + pad;
   const narrow = container.clientWidth < 500;
@@ -106,8 +108,8 @@ function renderRows(body, items) {
     row.insertCell().textContent = point.rating === null ? "暂无可评级成绩" : formatTotalRt(point.rating);
     const change = row.insertCell();
     change.textContent = deltaText(point);
-    if (point.delta > 0) change.className = "history-up";
-    if (point.delta < 0) change.className = "history-down";
+    if (change.textContent.startsWith("+")) change.className = "history-up";
+    if (change.textContent.startsWith("-")) change.className = "history-down";
     row.insertCell().textContent = point.legacy ? "早期快照" : "同步";
   }
 }

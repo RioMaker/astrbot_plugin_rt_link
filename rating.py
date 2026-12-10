@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
 from functools import lru_cache
 
 # ---------------------------------------------------------------------------
@@ -39,7 +40,7 @@ CONSTANT_TO_X = [
 CONSTANT_TO_X_DICT = dict(CONSTANT_TO_X)
 MAX_PLAYER_RATING = max(CONSTANT_TO_X_DICT)
 RATING_ALGORITHM_VERSION = "taiko-signal-rhythm-v2-r2-weighted-best20-v1"
-TOTAL_RT_DIGITS = 5
+TOTAL_RT_DIGITS = 5  # Precision retained for snapshots, deltas and ranking.
 
 # OurTaiko-v1 参考维度
 REFERENCE_DIMENSIONS = [
@@ -497,10 +498,13 @@ def aggregate(rows: list, dimensions=REFERENCE_DIMENSIONS, *, reference: bool | 
 
 
 def format_total_rt(value, *, signed=False) -> str:
-    """Display weighted RT and its gains with two to five decimal places."""
-    text = format(value, f"{'+' if signed else ''}.{TOTAL_RT_DIGITS}f")
-    whole, fraction = text.split(".")
-    return f"{whole}.{fraction.rstrip('0').ljust(2, '0')}"
+    """Display RT to hundredths using the same decimal rounding as the WebUI."""
+    if value is None:
+        return "—"
+    rounded = Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if not rounded:
+        return "+0.00" if signed else "0.00"
+    return f"{rounded:+f}" if signed else f"{rounded:f}"
 
 
 def best20_count_label(count: int | None) -> str:

@@ -13,7 +13,7 @@ from profile_data import (
     profile_rating_baseline,
 )
 from profile_image import render_configuration_image, render_profile_image
-from rating import FAMILIES, TOTAL_RT_DIGITS
+from rating import FAMILIES, format_total_rt
 from report_image import draw_delta_badge
 from storage import ScoreDatabase
 
@@ -257,7 +257,17 @@ def test_badge_geometry_and_zero_hiding():
         assert bounds[1] == 10 and bounds[3] == 29
 
 
-def test_last_best20_gain_survives_snapshot_and_renders_with_five_digits(monkeypatch):
+def test_rt_display_rounds_to_hundredths_and_keeps_trailing_zeros():
+    assert format_total_rt(9.12345) == "9.12"
+    assert format_total_rt(9.125) == "9.13"
+    assert format_total_rt(10) == "10.00"
+    assert format_total_rt(0.00625, signed=True) == "+0.01"
+    assert format_total_rt(-0.005, signed=True) == "-0.01"
+    assert format_total_rt(0.00025, signed=True) == "+0.00"
+    assert format_total_rt(-0.00025) == "0.00"
+
+
+def test_last_best20_gain_survives_snapshot_but_has_no_zero_badge(monkeypatch):
     import report_image
 
     old = analysis()
@@ -269,8 +279,9 @@ def test_last_best20_gain_survives_snapshot_and_renders_with_five_digits(monkeyp
     labels = []
     monkeypatch.setattr(report_image, "_text", lambda draw, text, *args: labels.append(text))
     draw = ImageDraw.Draw(Image.new("RGB", (200, 40)))
-    draw_delta_badge(draw, delta, 20, 5, digits=TOTAL_RT_DIGITS)
-    assert labels == ["+0.00025"]
+    assert draw_delta_badge(draw, delta, 20, 5) is None
+    draw_delta_badge(draw, 0.015, 20, 5)
+    assert labels == ["+0.02"]
 
 
 def test_delta_colors_follow_value_and_negative_is_muted_red(monkeypatch):
@@ -328,6 +339,7 @@ def test_all_requested_profile_regions_render_update_badges(tmp_path, monkeypatc
     before = copy.deepcopy(new)
     render_profile_image(new, tmp_path / "profile.png")
     assert new == before
+    assert "9.22" in labels and "9.22345" not in labels
     assert any(v == 0.1 and x == 265 and y == 252 for v, x, y, size in calls)
     ring_badge = next(bounds for v, bounds, kwargs in placements if bounds[1] == 252)
     assert (ring_badge[0] + ring_badge[2]) / 2 == 265
