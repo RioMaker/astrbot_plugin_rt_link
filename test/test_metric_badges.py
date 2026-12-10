@@ -13,7 +13,7 @@ from profile_data import (
     profile_rating_baseline,
 )
 from profile_image import render_configuration_image, render_profile_image
-from rating import FAMILIES
+from rating import FAMILIES, TOTAL_RT_DIGITS
 from report_image import draw_delta_badge
 from storage import ScoreDatabase
 
@@ -255,6 +255,22 @@ def test_badge_geometry_and_zero_hiding():
         bounds = draw_delta_badge(draw, value, 180, 10, size=11, align="right")
         assert 120 <= bounds[0] < bounds[2] == 180
         assert bounds[1] == 10 and bounds[3] == 29
+
+
+def test_last_best20_gain_survives_snapshot_and_renders_with_five_digits(monkeypatch):
+    import report_image
+
+    old = analysis()
+    new = copy.deepcopy(old)
+    new["profileRating"] += 0.00025
+    changes = add_profile_rating_changes({"baseline": True, "items": []}, old, new)
+    delta = changes["metricDeltas"]["rating"]
+    assert delta == 0.00025
+    labels = []
+    monkeypatch.setattr(report_image, "_text", lambda draw, text, *args: labels.append(text))
+    draw = ImageDraw.Draw(Image.new("RGB", (200, 40)))
+    draw_delta_badge(draw, delta, 20, 5, digits=TOTAL_RT_DIGITS)
+    assert labels == ["+0.00025"]
 
 
 def test_delta_colors_follow_value_and_negative_is_muted_red(monkeypatch):

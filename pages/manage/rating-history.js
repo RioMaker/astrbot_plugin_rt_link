@@ -10,10 +10,13 @@ const chartTime = new Intl.DateTimeFormat("zh-CN", {
   hourCycle: "h23",
 });
 
+const rtNumber = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 5 });
+export function formatTotalRt(value) { return rtNumber.format(value); }
+
 function deltaText(point) {
   if (point.rating === null) return "—";
   if (point.delta === null) return "基线";
-  return (point.delta > 0 ? "+" : "") + point.delta.toFixed(2);
+  return (point.delta > 0 ? "+" : "") + formatTotalRt(point.delta);
 }
 
 function svgNode(tag, attributes, text) {
@@ -40,7 +43,7 @@ function renderChart(container, items) {
   const dateFormat = end - start < 86400000 ? chartTime : chartDate;
   const min = Math.min(...ratings);
   const max = Math.max(...ratings);
-  const pad = Math.max(0.02, (max - min) * 0.14);
+  const pad = max === min ? 0.02 : Math.max(0.00001, (max - min) * 0.14);
   const low = Math.max(0, min - pad);
   const high = max + pad;
   const narrow = container.clientWidth < 500;
@@ -54,7 +57,7 @@ function renderChart(container, items) {
     svg.append(
       svgNode("line", { x1: left, x2: right, y1: y, y2: y, class: "history-gridline" }),
       svgNode("text", { x: left - 9, y: y + 4, "text-anchor": "end" },
-        (low + fraction * (high - low)).toFixed(2)),
+        formatTotalRt(low + fraction * (high - low))),
     );
   }
   if (Number.isFinite(start)) {
@@ -83,7 +86,7 @@ function renderChart(container, items) {
     const dot = svgNode("circle", {
       cx: x, cy: y, r: i === points.length - 1 ? 4.6 : 3.3, class: "history-point",
     });
-    dot.append(svgNode("title", {}, `${formatHistoryTime(point)} · ${point.rating.toFixed(2)} · ${deltaText(point)}`));
+    dot.append(svgNode("title", {}, `${formatHistoryTime(point)} · ${formatTotalRt(point.rating)} · ${deltaText(point)}`));
     markers.push(dot);
   });
   svg.append(svgNode("path", { d: path, class: "history-line" }), ...markers);
@@ -100,7 +103,7 @@ function renderRows(body, items) {
   for (const point of items) {
     const row = body.insertRow();
     row.insertCell().textContent = formatHistoryTime(point);
-    row.insertCell().textContent = point.rating === null ? "暂无可评级成绩" : point.rating.toFixed(2);
+    row.insertCell().textContent = point.rating === null ? "暂无可评级成绩" : formatTotalRt(point.rating);
     const change = row.insertCell();
     change.textContent = deltaText(point);
     if (point.delta > 0) change.className = "history-up";

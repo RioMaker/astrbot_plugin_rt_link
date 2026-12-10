@@ -48,6 +48,27 @@ def _snapshot(
     )
 
 
+def test_weighted_rt_small_gain_and_first_sync_after_formula_change(tmp_path):
+    db = ScoreDatabase(tmp_path / "weighted.db")
+    start_at = START.astimezone(timezone.utc).isoformat()
+    cutoff = CUTOFF.astimezone(timezone.utc).isoformat()
+    try:
+        db.save_rating_sync("qq", "kinoko", {
+            "meta": {"playerId": "1234", "server": "cn"},
+            "summary": {"rating": 10.0}, "profileSyncedAt": start_at,
+        }, ("taiko-signal-rhythm-v2-r2-constant-cap-envelope-v1", "test", 2))
+        _snapshot(db, "qq", "1234", END - timedelta(hours=1), 9.0)
+        _snapshot(db, "qq", "1234", END, 9.00025)
+        history = db.get_rating_sync_history("qq", "1234", "cn")["items"]
+        assert [point["delta"] for point in history] == [0.00025, None, None]
+        rows = db.get_rating_progress_snapshots("qq", "1234", "cn", start_at, cutoff)
+        start, end = boards._progress(rows, start_at, historical=False)
+        entry = boards.ProgressEntry("qq", "1234", "Player", start, end)
+        assert entry.ranked and entry.gain == Decimal("0.00025")
+    finally:
+        db.close()
+
+
 @pytest.mark.parametrize(("period", "instant", "start", "end"), [
     ("day", "2026-12-31T16:00:00+00:00", "2027-01-01", "2027-01-02"),
     ("week", "2026-12-06T23:59:59+08:00", "2026-11-30", "2026-12-07"),
@@ -247,9 +268,11 @@ def test_zero_gain_and_newcomers_do_not_take_ranks(tmp_path):
         player("208", [])
         player("209", [(END, 99)])
         rows = boards._rank_progress(db, bindings, members, "cn", START, CUTOFF, "cn")
-        assert len(rows) == 25
+        assert len(rows) == 24
         assert all(entry.ranked for entry in rows[:20])
-        assert {entry.owner for entry in rows[20:-1]} == {"201", "203", "204", "207"}
+        # A gain of 0.001 is positive but falls below the twenty larger gains.
+        assert "207" not in {entry.owner for entry in rows}
+        assert {entry.owner for entry in rows[20:-1]} == {"201", "203", "204"}
         assert all(not entry.ranked and entry.gain == 0 for entry in rows[20:-1])
         assert rows[-1].owner == "202" and rows[-1].gain is None
         assert rows[-1].end == 10 and not rows[-1].ranked

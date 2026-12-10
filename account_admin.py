@@ -190,7 +190,7 @@ class AccountAdmin:
                         "binding_origin": saved.get("binding_origin"),
                         "last_sync_at": synced_at or rating_at,
                         "rating_at": rating_at if rating is not None else None,
-                        "rating": round(rating, 2) if rating is not None else None,
+                        "rating": rating,
                         "rating_state": rating_state,
                         "score_count": latest.get("current_count") if latest else None,
                     }

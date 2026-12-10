@@ -17,9 +17,9 @@ from statistics import median
 from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont
 
 if __package__:
-    from .rating import MAX_PLAYER_RATING
+    from .rating import MAX_PLAYER_RATING, TOTAL_RT_DIGITS, best20_count_label, format_total_rt
 else:
-    from rating import MAX_PLAYER_RATING
+    from rating import MAX_PLAYER_RATING, TOTAL_RT_DIGITS, best20_count_label, format_total_rt
 
 WIDTH, HEIGHT = 1440, 2720
 MAX_RATING = MAX_PLAYER_RATING
@@ -230,6 +230,7 @@ def build_report_data(analysis: dict, generated_at: datetime | None = None) -> d
         "playerId": str(meta.get("playerId") or "未提供编号"), "server": str(meta.get("server") or "未知服务器") + (f" · {meta['provider']}" if meta.get("provider") else ""),
         "generatedAt": f"{generated_at.year}年{generated_at.month}月{generated_at.day}日", "model": "Taiko Signal Rhythm v2 2026-08-05",
         "rating": rating, "updateDelta": updates.get("rating"), "stage": stage, "planets": planets, "center": center,
+        "best20Count": meta.get("best20Count"),
         "spread": strongest["score"] - weakest["score"] if strongest and weakest else 0,
         "galaxyHeadline": stage["headline"],
         "headline": f"{strongest['label']}最突出，{weakest['label']}是当前突破口" if strongest and weakest else "有效成绩已生成，能力证据仍待补充",
@@ -286,7 +287,7 @@ def draw_delta_badge(
     ):
         return None
     delta = round(float(delta), digits)
-    label = f"{delta:+.{digits}f}"
+    label = format_total_rt(delta, signed=True) if digits == TOTAL_RT_DIGITS else f"{delta:+.{digits}f}"
     if delta > 0:
         base_color = base_color or ("#8fe1c4" if dark else "#236f63")
     else:
@@ -393,9 +394,10 @@ def _draw_header_footer(draw, data):
 
 def _draw_hero(draw, data):
     _box(draw, 70, 148, 390, 340, INK)
-    _text(draw, "AI 综合 RATING", 108, 192, 18, MINT, True)
+    _text(draw, "AI 综合 RATING" + best20_count_label(data.get("best20Count")), 108, 192, 18, MINT, True)
     _draw_ring(draw, data["rating"])
-    _text(draw, _fixed(data["rating"]), 265, 290, 54, "#ffffff", True, "center")
+    rating_text = format_total_rt(data["rating"])
+    _text(draw, rating_text, 265, 290, min(54, 255 // len(rating_text)), "#ffffff", True, "center")
     draw_delta_badge(
         draw,
         data.get("updateDelta"),
@@ -405,6 +407,7 @@ def _draw_hero(draw, data):
         True,
         "center",
         base_color="#ffffff",
+        digits=TOTAL_RT_DIGITS,
     )
     _text(draw, f"/ {MAX_RATING:.2f}", 265, 355, 16, "#8f9ca8", False, "center")
     _box(draw, 108, 426, 314, 36, "#26313d", radius=18)
@@ -455,6 +458,7 @@ def _draw_galaxy(image, draw, data):
         14,
         True,
         base_color=data["stage"]["color"],
+        digits=TOTAL_RT_DIGITS,
     )
     _box(draw, 106, 1142, 570, 58, "#101722", "#36475c", radius=14)
     _text(draw, f"阶段 {data['stage']['label']}", 128, 1158, 14, data["stage"]["color"], True)

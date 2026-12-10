@@ -38,7 +38,8 @@ CONSTANT_TO_X = [
 ]
 CONSTANT_TO_X_DICT = dict(CONSTANT_TO_X)
 MAX_PLAYER_RATING = max(CONSTANT_TO_X_DICT)
-RATING_ALGORITHM_VERSION = "taiko-signal-rhythm-v2-r2-constant-cap-envelope-v1"
+RATING_ALGORITHM_VERSION = "taiko-signal-rhythm-v2-r2-weighted-best20-v1"
+TOTAL_RT_DIGITS = 5
 
 # OurTaiko-v1 参考维度
 REFERENCE_DIMENSIONS = [
@@ -71,7 +72,7 @@ DUPLICATE_GROUPS = [
     [(433, 4), (1265, 4)], [(191, 4), (1266, 4)],
 ]
 
-# 中位数补偿（仅 OurTaiko-v1 参考维度有；AI v2 轴无补偿，直接返回加权均值）
+# OurTaiko-v1 参考算法的中位数补偿。AI 综合与七维均使用 Best 20 加权平均。
 COMPENSATION = {
     "rating": [15.27045948521676, 15.29963809348486, 14.58],
     "daigouryoku": [15.260226313838062, 15.290645757225318, 14.54],
@@ -454,22 +455,29 @@ def dedupe_for_dimension(rows: list, dimension: str) -> list:
     return plain + list(grouped.values())
 
 
-def aggregate_dimension(rows: list, dimension: str) -> float:
-    values = sorted(
-        (row[dimension] for row in dedupe_for_dimension(rows, dimension)),
-        reverse=True,
-    )[:20]
+def best20(rows: list, dimension: str = "rating") -> list:
+    return sorted(
+        dedupe_for_dimension(rows, dimension),
+        key=lambda row: row[dimension], reverse=True,
+    )[:len(WEIGHTS)]
+
+
+def aggregate_dimension(rows: list, dimension: str, *, reference: bool = False) -> float:
+    values = [row[dimension] for row in best20(rows, dimension)]
     if not values:
         return 0.0
+    if dimension == "rating" and not reference:
+        # The twenty weights sum to one. Unfilled places contribute zero.
+        return math.fsum(value * weight for value, weight in zip(values, WEIGHTS))
+    weight_total = sum(WEIGHTS[: len(values)])
+    average = sum(v * WEIGHTS[i] for i, v in enumerate(values)) / weight_total
+    if dimension not in COMPENSATION:
+        return average
     middle = len(values) // 2
     if len(values) % 2:
         median = values[middle]
     else:
         median = (values[middle - 1] + values[middle]) / 2
-    weight_total = sum(WEIGHTS[: len(values)])
-    average = sum(v * WEIGHTS[i] for i, v in enumerate(values)) / weight_total
-    if dimension not in COMPENSATION:
-        return average
     full_mid, full_average, threshold = COMPENSATION[dimension]
     if round(average * 100) / 100 < threshold:
         return median
@@ -477,8 +485,26 @@ def aggregate_dimension(rows: list, dimension: str) -> float:
     return median + ratio * (15.5 - full_mid)
 
 
-def aggregate(rows: list, dimensions=REFERENCE_DIMENSIONS) -> dict:
-    return {dimension: aggregate_dimension(rows, dimension) for dimension in dimensions}
+def aggregate(rows: list, dimensions=REFERENCE_DIMENSIONS, *, reference: bool | None = None) -> dict:
+    """Legacy axes select OurTaiko for mixed summaries; a lone rating defaults to AI."""
+    dimensions = tuple(dimensions)
+    if reference is None:
+        reference = any(key != "rating" and key in COMPENSATION for key in dimensions)
+    return {
+        dimension: aggregate_dimension(rows, dimension, reference=reference)
+        for dimension in dimensions
+    }
+
+
+def format_total_rt(value, *, signed=False) -> str:
+    """Display weighted RT and its gains with two to five decimal places."""
+    text = format(value, f"{'+' if signed else ''}.{TOTAL_RT_DIGITS}f")
+    whole, fraction = text.split(".")
+    return f"{whole}.{fraction.rstrip('0').ljust(2, '0')}"
+
+
+def best20_count_label(count: int | None) -> str:
+    return f" · 已计 {count}/{len(WEIGHTS)} 张" if count is not None and count < len(WEIGHTS) else ""
 
 
 # ---------------------------------------------------------------------------
@@ -584,14 +610,13 @@ def analyze(payload: dict, charts: dict) -> dict:
     records = sorted([r for r in records if r], key=lambda r: r["rating"], reverse=True)
     public_rows = [r for r in records if r.get("hasPublicProfile")]
     public_rows = [{**r, **r["ourTaikoV1"]} for r in public_rows]
-    top = {dim: sorted(dedupe_for_dimension(records, dim), key=lambda r: r[dim], reverse=True)[:20]
-           for dim in AI_DIMENSIONS}
-    reference_top = {dim: sorted(dedupe_for_dimension(public_rows, dim), key=lambda r: r[dim], reverse=True)[:20]
-                     for dim in REFERENCE_DIMENSIONS}
-    ai_summary = aggregate(records, AI_DIMENSIONS)
-    reference_summary = aggregate(public_rows, REFERENCE_DIMENSIONS)
+    top = {dim: best20(records, dim) for dim in AI_DIMENSIONS}
+    reference_top = {dim: best20(public_rows, dim) for dim in REFERENCE_DIMENSIONS}
+    ai_summary = aggregate(records, AI_DIMENSIONS, reference=False)
+    reference_summary = aggregate(public_rows, REFERENCE_DIMENSIONS, reference=True)
     return {
-        "meta": {**normalized["meta"], "uniqueCharts": len(records), "publicCharts": len(public_rows)},
+        "meta": {**normalized["meta"], "uniqueCharts": len(records), "publicCharts": len(public_rows),
+                 "best20Count": len(top["rating"])},
         "counts": counts,
         "diagnostics": diagnostics,
         "summary": ai_summary,
@@ -612,7 +637,7 @@ def analyze(payload: dict, charts: dict) -> dict:
 def calculate_feature_ability(records: list) -> dict:
     families = []
     for key in FAMILIES:
-        selected = sorted(dedupe_for_dimension(records, key), key=lambda r: r[key], reverse=True)[:20]
+        selected = best20(records, key)
         exposure = sum(float((r.get("feature") or {}).get("proportions", {}).get(ABILITY_FEATURE_MAP[key]) or 0)
                        for r in selected)
         families.append({

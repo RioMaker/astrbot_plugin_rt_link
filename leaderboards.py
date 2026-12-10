@@ -15,12 +15,12 @@ if __package__:
     from .account_identity import _onebot_data, onebot_accounts
     from .auto_sync import BEIJING, WEEKDAYS, SyncSchedule
     from .leaderboard_image import LIMIT, render_progress_leaderboard
-    from .rating import MAX_PLAYER_RATING, RATING_ALGORITHM_VERSION
+    from .rating import MAX_PLAYER_RATING, RATING_ALGORITHM_VERSION, TOTAL_RT_DIGITS
 else:
     from account_identity import _onebot_data, onebot_accounts
     from auto_sync import BEIJING, WEEKDAYS, SyncSchedule
     from leaderboard_image import LIMIT, render_progress_leaderboard
-    from rating import MAX_PLAYER_RATING, RATING_ALGORITHM_VERSION
+    from rating import MAX_PLAYER_RATING, RATING_ALGORITHM_VERSION, TOTAL_RT_DIGITS
 
 
 RENDERERS = {"progress": render_progress_leaderboard}
@@ -229,7 +229,7 @@ class ProgressEntry:
     def gain(self):
         if self.start is None:
             return None
-        return round(self.end - self.start, 2) or Decimal(0)
+        return round(self.end - self.start, TOTAL_RT_DIGITS) or Decimal(0)
 
     @property
     def ranked(self):
@@ -272,7 +272,7 @@ def _progress(rows, start_at, *, historical):
     points = comparable[feed]
     before = Decimal(str(points[-1]["rating"]))
     after = Decimal(str(points[0]["rating"]))
-    return (before, after) if round(after - before, 2) >= 0 else None
+    return (before, after) if round(after - before, TOTAL_RT_DIGITS) >= 0 else None
 
 
 def _rank_progress(db, bindings, members, server, start, end, default_server, *, historical=False):

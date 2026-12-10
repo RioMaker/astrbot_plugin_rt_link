@@ -19,6 +19,11 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+if __package__:
+    from .rating import TOTAL_RT_DIGITS
+else:
+    from rating import TOTAL_RT_DIGITS
+
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -335,7 +340,7 @@ class ScoreDatabase:
             """
             WITH snapshots AS (
                 SELECT id, owner_id, game_player_id, server, captured_at,
-                    ROUND(json_extract(payload_json, '$.summary.rating'), 2) AS rating,
+                    json_extract(payload_json, '$.summary.rating') AS rating,
                     json_array(
                         json_extract(payload_json, '$.scoreSource'),
                         json_extract(payload_json, '$.algorithmVersion'),
@@ -358,10 +363,10 @@ class ScoreDatabase:
             INSERT INTO rating_sync_history
                 (owner_id, game_player_id, server, captured_at, version_key, rating, delta, legacy)
             SELECT owner_id, game_player_id, server, captured_at, version_key, rating,
-                CASE WHEN version_key = previous_version THEN ROUND(rating - previous_rating, 2) END,
+                CASE WHEN version_key = previous_version THEN ROUND(rating - previous_rating, ?) END,
                 1
             FROM ordered ORDER BY captured_at, id
-            """
+            """, (TOTAL_RT_DIGITS,),
         )
 
     def close(self) -> None:
@@ -622,7 +627,7 @@ class ScoreDatabase:
                 rating is not None and previous and previous["rating"] is not None
                 and previous["version_key"] == version_key
             ):
-                delta = round(rating - previous["rating"], 2)
+                delta = round(rating - previous["rating"], TOTAL_RT_DIGITS)
             self._conn.execute(
                 """
                 INSERT INTO rating_sync_history

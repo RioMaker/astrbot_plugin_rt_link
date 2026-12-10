@@ -9,9 +9,11 @@ from PIL import Image, ImageDraw, ImageOps
 
 if __package__:
     from . import profile_theme as theme
+    from .rating import format_total_rt
     from .report_image import _font
 else:
     import profile_theme as theme
+    from rating import format_total_rt
     from report_image import _font
 
 
@@ -203,7 +205,7 @@ def render_progress_leaderboard(
         draw.text((x, id_y), entry.player_id, font=_font(22), fill=MUTED, anchor="mm")
         draw.text(
             (x - 7, rating_y),
-            f"{entry.end:.2f}",
+            format_total_rt(entry.end),
             font=_font(32),
             fill=INK,
             stroke_width=1,
@@ -211,7 +213,7 @@ def render_progress_leaderboard(
         )
         draw.text(
             (x + 7, rating_y),
-            f"{entry.gain:+.2f}",
+            format_total_rt(entry.gain, signed=True),
             font=_font(32),
             fill=GAIN,
             stroke_width=1,
@@ -247,14 +249,14 @@ def render_progress_leaderboard(
         label(245, y, _fit_label(entry.nickname, 195, 26), 26, anchor="lm")
         id_size = min(23, int(184 * 23 / _font(23).getlength(entry.player_id)))
         label(552, y, entry.player_id, id_size, MUTED)
-        label(831, y, f"{entry.end:.2f}", 28, anchor="rm")
+        label(831, y, format_total_rt(entry.end), 28, anchor="rm")
         if entry.gain is None:
             label(978, y, "—", 26, MUTED)
         else:
             label(
                 1030,
                 y,
-                f"{entry.gain:+.2f}",
+                format_total_rt(entry.gain, signed=True),
                 28,
                 GAIN if entry.ranked else MUTED,
                 "rm",

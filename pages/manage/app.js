@@ -1,4 +1,4 @@
-import { setupRatingHistory } from "./rating-history.js";
+import { formatTotalRt, setupRatingHistory } from "./rating-history.js";
 
 const bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
 const $ = (id) => document.getElementById(id);
@@ -49,7 +49,7 @@ async function run(action, node) {
 const api = (endpoint, params) => bridge.apiGet(`admin/${endpoint}`, params);
 const ratingHistory = setupRatingHistory(api, names);
 function ratingText(account, unbound = "当前来源未绑定") {
-  if (account.rating !== null) return Number(account.rating).toFixed(2);
+  if (account.rating !== null) return formatTotalRt(account.rating);
   if (account.rating_state === "unbound") return unbound;
   if (account.rating_state === "no_ratable_scores") return "暂无可评级成绩";
   return "待同步评级";

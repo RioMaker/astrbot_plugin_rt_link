@@ -71,7 +71,7 @@ DIFFICULTY_NAMES = {
 
 # 精简画像缓存的数据契约版本。字段新增后提升版本，避免继续读取旧缓存
 # 中缺少图片证据字段或节奏配置常见度分组。
-RATING_CACHE_SCHEMA = 8
+RATING_CACHE_SCHEMA = 9
 RATING_HISTORY_SCHEMA = 2
 RATING_ALGORITHM_VERSION = rating_mod.RATING_ALGORITHM_VERSION
 SCORE_STORAGE_SCHEMA = 2
@@ -316,7 +316,8 @@ def _slim_result(result: dict) -> dict:
         "_cacheSchema": RATING_CACHE_SCHEMA,
         "ratingAlgorithmVersion": RATING_ALGORITHM_VERSION,
         "_ts": time.time(),
-        "summary": {k: round(v, 2) for k, v in result["summary"].items()},
+        "summary": {k: round(v, rating_mod.TOTAL_RT_DIGITS if k == "rating" else 2)
+                    for k, v in result["summary"].items()},
         "ourTaikoV1": {
             "summary": {k: round(v, 2) for k, v in result["ourTaikoV1"]["summary"].items()},
             "chartCount": result["ourTaikoV1"]["chartCount"],
@@ -900,7 +901,8 @@ class ScoreService:
         suffix = "同步历史已保存。" if self.db is not None else ""
         if not recorded and self.db is not None:
             suffix += "详细历史快照未保存，请检查日志。"
-        return True, f"同步完成。{self.provider_label}有 {chart_count} 张可评级成绩，综合 Rating {rating:.2f}。{suffix}"
+        slots = rating_mod.best20_count_label((analysis.get("meta") or {}).get("best20Count"))
+        return True, f"同步完成。{self.provider_label}有 {chart_count} 张可评级成绩，综合 Rating {rating_mod.format_total_rt(rating)}{slots}。{suffix}"
 
     def _records(self, analysis: dict) -> list:
         return [{**row, "title": song_alias_mod.display_name(
@@ -1226,7 +1228,7 @@ class ScoreService:
         oni = sum(1 for r in records if r.get("level") == 4)
         ura = sum(1 for r in records if r.get("level") == 5)
         lines = [
-            f"综合 Rating {summary.get('rating', 0)}",
+            f"综合 Rating {rating_mod.format_total_rt(summary.get('rating', 0))}{rating_mod.best20_count_label(meta.get('best20Count'))}",
             f"七维能力：" + self._dimension_lines(summary, rating_mod.AI_DIMENSION_NAMES),
             f"覆盖谱面：{len(records)} 张（魔王 {oni} / 里魔王 {ura}）｜玩家 {meta.get('playerId')}（{meta.get('server')}）",
             "说明：本 Rating 仅评估鬼/里（魔王/里魔王）谱面，1–3 难度不参与评级。",
@@ -1382,7 +1384,7 @@ class ScoreService:
         full_combo = sum(1 for r in records if (r.get("fullComboCount") or 0) > 0)
         dondaful = sum(1 for r in records if (r.get("dondafulComboCount") or 0) > 0)
         lines = [
-            f"综合 Rating {summary.get('rating', 0)} ｜ 谱面 {len(records)} 张 ｜ 全连 {full_combo} ｜ 咚大福（全良）{dondaful}",
+            f"综合 Rating {rating_mod.format_total_rt(summary.get('rating', 0))}{rating_mod.best20_count_label((analysis.get('meta') or {}).get('best20Count'))} ｜ 谱面 {len(records)} 张 ｜ 全连 {full_combo} ｜ 咚大福（全良）{dondaful}",
             f"七维能力：" + self._dimension_lines(summary, rating_mod.AI_DIMENSION_NAMES),
             f"强项：{strengths}",
             f"弱项：{weaknesses}",

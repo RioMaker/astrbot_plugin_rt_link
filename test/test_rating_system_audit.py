@@ -9,11 +9,73 @@ from profile_data import build_profile_data
 from profile_image import card_rating_ceiling, card_rating_text, grade_ratio
 from rating import (
     CONSTANT_TO_X,
+    aggregate_dimension,
+    analyze,
+    best20,
     calc_rating,
     calc_reference_rating,
     calc_y,
     calculate_ai_values,
 )
+
+
+def test_weighted_best20_every_place_counts_and_empty_places_are_zero():
+    weights = [0.08] * 5 + [0.06] * 5 + [1 / 30] * 6 + [0.025] * 4
+    rows = [{"id": 2000 + i, "level": 4, "rating": 11.5 - i / 10} for i in range(21)]
+    for count in range(22):
+        expected = sum(row["rating"] * weight for row, weight in zip(rows[:count], weights))
+        assert aggregate_dimension(rows[:count], "rating") == pytest.approx(expected)
+    assert aggregate_dimension(rows[:1], "rating") == pytest.approx(0.92)
+    base = aggregate_dimension(rows, "rating")
+    for rank, weight in enumerate(weights):
+        better = [dict(row) for row in rows]
+        better[rank]["rating"] += 0.01
+        assert aggregate_dimension(better, "rating") - base == pytest.approx(0.01 * weight)
+    rows[-1]["rating"] = rows[19]["rating"] + 0.05
+    assert aggregate_dimension(rows, "rating") - base == pytest.approx(0.05 * weights[-1])
+
+
+def test_analyze_uses_one_slot_per_duplicate_and_keeps_reference_and_axes():
+    charts = {
+        (song, 4): {
+            "id": song, "level": 4, "totalNotes": 100,
+            "feature": {"aiConstant": constant, "specializations": {}},
+            "public": {"constant": 9, "avgDensity": 50, "instDensity": 60},
+        }
+        for song, constant in [(399, 11.5), (400, 11.5), (2300, 8.5)]
+    }
+    scores = [{"song_no": song, "level": level, "good_cnt": 100, "ok_cnt": 0, "ng_cnt": 0}
+              for song, level in charts]
+    result = analyze({"data": {"playedRecords": {"scoreInfo": scores}}}, charts)
+    assert result["meta"]["uniqueCharts"] == 3
+    assert result["meta"]["best20Count"] == 2
+    assert result["top"]["rating"] == best20(result["records"])
+    assert result["summary"]["rating"] == pytest.approx(1.60)
+    assert result["ourTaikoV1"]["summary"]["rating"] == pytest.approx(calc_reference_rating(9, 1))
+    axes = result["top"]["chartPower"]
+    assert result["summary"]["chartPower"] == pytest.approx(sum(r["chartPower"] for r in axes) / 2)
+
+
+def test_twentieth_chart_judgment_improvement_reaches_cached_total():
+    from service import _slim_result
+
+    charts = {}
+    scores = []
+    for i in range(20):
+        song = 2300 + i
+        charts[song, 4] = {"id": song, "level": 4, "totalNotes": 1000,
+                           "feature": {"aiConstant": 10.5 if i < 19 else 10}}
+        scores.append({"song_no": song, "level": 4, "good_cnt": 1000, "ok_cnt": 0, "ng_cnt": 0})
+    payload = {"data": {"playedRecords": {"scoreInfo": scores}}}
+    scores[-1].update(good_cnt=998, ok_cnt=2)
+    before = analyze(payload, charts)
+    scores[-1].update(good_cnt=999, ok_cnt=1)
+    after = analyze(payload, charts)
+    expected = (calc_rating(10, 0.9995) - calc_rating(10, 0.999)) * 0.025
+    assert after["summary"]["rating"] - before["summary"]["rating"] == pytest.approx(expected)
+    cached_gain = _slim_result(after)["summary"]["rating"] - _slim_result(before)["summary"]["rating"]
+    assert 0 < cached_gain < 0.001
+    assert cached_gain == pytest.approx(expected, abs=0.00001)
 
 
 def test_reference_curve_is_preserved_and_ai_rating_caps_at_constant():

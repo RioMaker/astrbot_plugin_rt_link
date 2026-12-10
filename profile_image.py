@@ -8,14 +8,14 @@ if __package__:
     from .profile_theme import txt,box,PAPER,WHITE,INK,MUTED,LINE,TEAL,RED
     from .report_image import _font,_draw_galaxy,build_report_data,RHYTHM_META,_stage,draw_delta_badge
     from .score_rank import SCORE_RANK_RATIOS
-    from .rating import MAX_PLAYER_RATING, calc_rating
+    from .rating import MAX_PLAYER_RATING, TOTAL_RT_DIGITS, best20, best20_count_label, calc_rating, format_total_rt
     from .profile_data import build_profile_data, profile_overview_counts
 else:
     import profile_theme as theme
     from profile_theme import txt,box,PAPER,WHITE,INK,MUTED,LINE,TEAL,RED
     from report_image import _font,_draw_galaxy,build_report_data,RHYTHM_META,_stage,draw_delta_badge
     from score_rank import SCORE_RANK_RATIOS
-    from rating import MAX_PLAYER_RATING, calc_rating
+    from rating import MAX_PLAYER_RATING, TOTAL_RT_DIGITS, best20, best20_count_label, calc_rating, format_total_rt
     from profile_data import build_profile_data, profile_overview_counts
 ASSETS=theme.ASSETS
 def title(row):
@@ -397,6 +397,7 @@ class ProfileRenderer:
     def __init__(self, data):
         self.data = data
         self.analysis = data['analysis']
+        self.best_rows = best20(self.analysis['records'])
         self.normalized = {'rows': data['scoreRows']}
         self.improvement = data['improvement']
         self.sync_label = data['syncLabel']
@@ -540,10 +541,7 @@ class ProfileRenderer:
         txt(d, note, 96, y + 464, 18, MUTED)
 
     def best20(self, im, y):
-        rows = sorted(
-            self.analysis["records"],
-            key=lambda r: (-r["rating"], -r.get("accuracy", 0), r["id"], r["level"]),
-        )[:20]
+        rows = self.best_rows
         if not rows:
             box(ImageDraw.Draw(im), 70, y, 1300, 110)
             txt(
@@ -748,7 +746,7 @@ class ProfileRenderer:
         txt(d, '连打指黄条额外打数，不含风船；实际达成以游戏结算为准。', 70, note_y + 30, 18, MUTED)
 
     def profile(self, data):
-        best_rows = max(1, math.ceil(min(20, len(self.analysis["records"])) / 3))
+        best_rows = max(1, math.ceil(len(self.best_rows) / 3))
         recommendation_count = min(8, len(self.improvement["items"]))
         changes = self.analysis.get("profileSyncChanges")
         changes_height = sync_changes_height(changes)
@@ -781,13 +779,14 @@ class ProfileRenderer:
         txt(d, "AI 综合 RATING", 108, 185, 22, "#b9deda")
         theme.ring(im, 265, 321, 98, rating)
         d = ImageDraw.Draw(im)
-        txt(d, f"{rating:.2f}", 265, 284, 59, "#ffffff", True, "center")
+        rating_text = format_total_rt(rating)
+        txt(d, rating_text, 265, 284, min(59, 280 // len(rating_text)), "#ffffff", True, "center")
         delta = ((self.analysis.get('profileSyncChanges') or {}).get('metricDeltas') or {}).get('rating')
-        draw_delta_badge(d, delta, 265, 252, 15, True, "center", base_color="#ffffff")
+        draw_delta_badge(d, delta, 265, 252, 15, True, "center", base_color="#ffffff", digits=TOTAL_RT_DIGITS)
         txt(d, f"/ {MAX_PLAYER_RATING:.2f}", 265, 355, 19, "#bac7ce", align="center")
         txt(
             d,
-            f"已评级 {len(self.analysis['records']):,} 张",
+            f"已评级 {len(self.analysis['records']):,} 张{best20_count_label(len(self.best_rows))}",
             265,
             444,
             18,

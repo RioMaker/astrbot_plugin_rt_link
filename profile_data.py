@@ -10,9 +10,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 if __package__:
-    from .rating import calculate_rhythm_ability, chart_for_record
+    from .rating import TOTAL_RT_DIGITS, calculate_rhythm_ability, chart_for_record
 else:
-    from rating import calculate_rhythm_ability, chart_for_record
+    from rating import TOTAL_RT_DIGITS, calculate_rhythm_ability, chart_for_record
 
 BANDS=[('ultraslow','超慢速','0–<110'),('slow','慢速','110–<140'),
        ('normal','常规','140–<180'),('fast','高速','180–<220'),
@@ -213,7 +213,7 @@ def profile_metric_snapshot(analysis):
     }
 
 
-def visible_metric_delta(before, after):
+def visible_metric_delta(before, after, digits=2):
     if before is None or after is None:
         return None
     try:
@@ -222,7 +222,7 @@ def visible_metric_delta(before, after):
         return None
     if not (math.isfinite(before) and math.isfinite(after)):
         return None
-    delta = round(round(after, 2) - round(before, 2), 2)
+    delta = round(round(after, digits) - round(before, digits), digits)
     return delta if delta else None
 
 
@@ -240,7 +240,7 @@ def _same_configuration_version(a, b):
 def profile_metric_deltas(previous, current):
     old, new = profile_metric_snapshot(previous), profile_metric_snapshot(current)
     result = {
-        "rating": visible_metric_delta(old["rating"], new["rating"]),
+        "rating": visible_metric_delta(old["rating"], new["rating"], TOTAL_RT_DIGITS),
         "abilities": {},
         "configurations": {},
         "overview": {},
