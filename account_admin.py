@@ -284,6 +284,54 @@ class AccountAdmin:
             },
         }
 
+    async def rating_history(self, query):
+        owner = query.get("owner_id", "")
+        if not 1 <= len(owner) <= 200:
+            raise AdminError("用户 ID 无效。")
+        requested = (query.get("source", ""), query.get("player_id", ""), query.get("server", ""))
+        if any(requested) and (
+            requested[0] not in self.router.services
+            or not 1 <= len(requested[1]) <= 200 or not 1 <= len(requested[2]) <= 100
+        ):
+            raise AdminError("成绩来源或玩家身份无效。")
+        before = query.get("before")
+        if before is not None:
+            if not re.fullmatch(r"[1-9][0-9]{0,18}", before) or int(before) > 2**63 - 1:
+                raise AdminError("历史分页位置无效。")
+            before = int(before)
+
+        account = await self.account(owner, nicknames={})
+        series = {}
+        preferred = None
+        for row in account["sources"]:
+            source, player, server = row["source"], row["player_id"], row["server"]
+            if player and server:
+                identity = (source, player, server)
+                series[identity] = {"source": source, "player_id": player, "server": server}
+                if source == account["current_source"]:
+                    preferred = identity
+            db = self.router.services[source].db
+            if db is not None:
+                for identity in await asyncio.to_thread(db.list_rating_sync_identities, owner):
+                    key = (source, identity["player_id"], identity["server"])
+                    series[key] = {"source": source, **identity}
+        if any(requested):
+            selected = series.get(requested)
+            if selected is None:
+                raise AdminError("没有找到该玩家的成绩来源。", 404)
+        else:
+            selected = series.get(preferred) or next(iter(series.values()), None)
+
+        history = {"items": [], "next_before": None}
+        if selected:
+            db = self.router.services[selected["source"]].db
+            if db is not None:
+                history = await asyncio.to_thread(
+                    db.get_rating_sync_history, owner, selected["player_id"], selected["server"],
+                    before=before,
+                )
+        return {"series": list(series.values()), "selected": selected, **history}
+
     async def perform(self, data):
         owner, source, action = (
             data.get("owner_id"),
@@ -372,20 +420,25 @@ class AdminAPI:
             ("medals/users", self.medal_users, "GET"),
             ("medals/change", self.change_medal, "POST"),
             ("medals/animation", self.medal_animation, "GET"),
+            ("rating-history", self.rating_history, "GET"),
+            ("rating-history/users", self.rating_history_users, "GET"),
         ):
             section = endpoint.partition("/")[0]
             wrapped = self.guard(
                 handler,
-                administrator=section in {"queries", "medals"},
+                administrator=section in {"queries", "medals", "rating-history"},
                 query_keys={
                     "queries/history": {"id"},
                     "medals/users": {"id", "q", "page"},
                     "medals/animation": {"number"},
+                    "rating-history": {"owner_id", "source", "player_id", "server", "before"},
+                    "rating-history/users": {"q", "page"},
                 }.get(endpoint, ()),
             )
             title = {
                 "queries": "RTLink 查询管理",
                 "medals": "RTLink 勋章管理",
+                "rating-history": "RTLink 同步历史",
             }.get(section, "RTLink 账号管理")
             self.plugin.context.register_web_api(
                 f"/rt_link/admin/{endpoint}", wrapped, [method], title
@@ -417,8 +470,7 @@ class AdminAPI:
             try:
                 if administrator:
                     # The host also accepts scoped API keys and issues synthetic
-                    # usernames for them. Only the configured Dashboard login
-                    # can manage queries and medals.
+                    # usernames for them. Require the configured Dashboard login.
                     dashboard = self.plugin.context.get_config().get("dashboard") or {}
                     actual = request.username
                     if (not isinstance(actual, str) or actual.startswith("api_key:")
@@ -450,6 +502,12 @@ class AdminAPI:
             self.web.request.query.get("owner_id", BOT_OWNER_ID)
         )
         return await self._with_medals(account)
+
+    async def rating_history(self):
+        return await self.accounts.rating_history(self.web.request.query)
+
+    async def rating_history_users(self):
+        return await self.accounts.users(self.web.request.query, details=False)
 
     async def action(self):
         result = await self.accounts.perform(await self._json_body())

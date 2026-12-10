@@ -2,9 +2,13 @@
 """Rating 历史快照与手动更新回归测试。"""
 
 import asyncio
+import json
 import os
+import sqlite3
 import sys
 from pathlib import Path
+
+import pytest
 
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _PROJECT_ROOT)
@@ -148,3 +152,85 @@ def test_rating_reads_do_not_append_sync_history(tmp_path):
         assert [row["trigger"] for row in rows] == ["sync"]
 
     asyncio.run(run())
+
+
+def test_imports_legacy_rating_points_once_and_compares_only_compatible_syncs(tmp_path):
+    path = tmp_path / "rt_link.db"
+    with sqlite3.connect(path) as legacy:
+        legacy.execute(
+            """
+            CREATE TABLE rating_snapshots (
+                id INTEGER PRIMARY KEY, owner_id TEXT, game_player_id TEXT, server TEXT,
+                captured_at TEXT, trigger TEXT, payload_json TEXT
+            )
+            """
+        )
+        for day, player, score in ((1, "30053354", 8.50), (2, "30053354", 8.70), (3, None, 8.90)):
+            payload = {**_history_snapshot(_analysis()), "scoreSource": "kinoko", "summary": {"rating": score}}
+            legacy.execute(
+                "INSERT INTO rating_snapshots VALUES (?, '10001', ?, 'cn', ?, 'sync', ?)",
+                (day, player, f"2026-09-0{day}T00:00:00+00:00", json.dumps(payload)),
+            )
+    legacy.close()
+
+    version = (RATING_ALGORITHM_VERSION, CATALOG_VERSION, CATALOG_SCHEMA_VERSION)
+    db = ScoreDatabase(path)
+    try:
+        for day, source, rating in [
+            (4, "kinoko", 8.60), (5, "kinoko", 8.60), (6, "hiroba", 9.20),
+            (7, "hiroba", None), (8, "hiroba", 9.30),
+        ]:
+            db.save_rating_sync("10001", source, {
+                "profileSyncedAt": f"2026-09-0{day}T00:00:00+00:00",
+                "meta": {"playerId": "30053354", "server": "cn"},
+                "summary": {"rating": rating},
+            }, version)
+        assert db.list_rating_sync_identities("10001") == [{"player_id": "30053354", "server": "cn"}]
+        assert len(db.get_rating_snapshots("10001")) == 3
+    finally:
+        db.close()
+
+    reopened = ScoreDatabase(path)
+    try:
+        first = reopened.get_rating_sync_history("10001", "30053354", "cn", limit=4)
+        second = reopened.get_rating_sync_history(
+            "10001", "30053354", "cn", before=int(first["next_before"]), limit=4,
+        )
+        assert [(point["rating"], point["delta"], point["legacy"])
+                for point in first["items"] + second["items"]] == [
+            (9.30, None, False), (None, None, False), (9.20, None, False), (8.60, 0.0, False),
+            (8.60, -0.10, False), (8.70, 0.20, True), (8.50, None, True),
+        ]
+        assert second["next_before"] is None
+    finally:
+        reopened.close()
+
+
+def test_failed_rating_history_write_rolls_back_cache_and_sync_state(tmp_path):
+    db = ScoreDatabase(tmp_path / "rt_link.db")
+    version = (RATING_ALGORITHM_VERSION, CATALOG_VERSION, CATALOG_SCHEMA_VERSION)
+    cache = {
+        "profileSyncedAt": "2026-09-01T00:00:00+00:00",
+        "meta": {"playerId": "1234", "server": "cn"},
+        "summary": {"rating": 8.20},
+    }
+    updated = {**cache, "profileSyncedAt": "2026-09-02T00:00:00+00:00", "summary": {"rating": 8.60}}
+    try:
+        db.save_rating_sync("10001", "kinoko", cache, version, profile_baseline={"rating": 8.20})
+        with db.transaction() as connection:
+            connection.execute("""
+                CREATE TRIGGER fail_history BEFORE INSERT ON rating_sync_history
+                BEGIN SELECT RAISE(ABORT, 'injected write failure'); END
+            """)
+        with pytest.raises(sqlite3.IntegrityError):
+            db.save_rating_sync("10001", "kinoko", updated, version, profile_baseline={"rating": 8.60})
+        assert db.get_rating_cache("10001") == cache
+        assert db.get_sync_state("10001")["last_sync_at"] == cache["profileSyncedAt"]
+        assert db.kv_get("profile_values:10001:kinoko") == {"rating": 8.20}
+        with db.transaction() as connection:
+            connection.execute("DROP TRIGGER fail_history")
+        db.save_rating_sync("10001", "kinoko", updated, version, profile_baseline={"rating": 8.60})
+        history = db.get_rating_sync_history("10001", "1234", "cn")
+        assert [(row["rating"], row["delta"]) for row in history["items"]] == [(8.60, 0.40), (8.20, None)]
+    finally:
+        db.close()

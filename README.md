@@ -54,6 +54,8 @@ RTLink 是 AstrBot 的太鼓达人成绩插件。支持菌菌和 Sakura 账号�
 
 从 AstrBot WebUI 侧栏打开 **RTLink**，启用可可子的来源，也可搜索绑定用户、查看各来源的同步状态和当前 Rating。验证并保存后可手动同步、切换或解绑。操作详见 [账号管理说明](docs/account-management.md)。
 
+在 **RTLink → 配置 → RTLink 同步历史** 选择玩家和来源，即可查看综合 Rating 曲线及每次同步的升降值。也可以从「用户列表 → 个人档案」点击「查看 RTLink 历史」。
+
 管理员可在「RTLink · 查询」维护公共谱面查询，在「RTLink · 调试」运行带示例的配置、相似配置和近似难度查询。启用的定义也可由群 AI 调用。详见[查询管理与本地索引重建](docs/registered-queries.md)。
 
 - 「可可子，帮我查夏祭的成绩」「给我推荐 5 首练精度的歌」查询发言者的当前来源。

@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import json
 import os
+import sqlite3
 import time
 import unicodedata
 from collections import defaultdict
@@ -585,9 +586,12 @@ class ScoreService:
         except rating_mod.RatingError as e:
             return False, f"评级计算失败：{e}", None
 
+        rating_version = (RATING_ALGORITHM_VERSION, CATALOG_VERSION, CATALOG_SCHEMA_VERSION)
         if not result["records"]:
+            if await self._binding(qq) != b:
+                return False, "绑定在同步期间发生变化，请重新发送 /rtlink。", None
             if self.db is not None:
-                await asyncio.to_thread(self.db.put_rating_cache, qq, {
+                cache = {
                     "_cacheSchema": RATING_CACHE_SCHEMA,
                     "_ts": time.time(),
                     "ratingAlgorithmVersion": RATING_ALGORITHM_VERSION,
@@ -598,8 +602,12 @@ class ScoreService:
                         "resourceHash": self.configuration_catalog.get("hash"),
                         "algorithmVersion": CONFIGURATION_ALGORITHM,
                     },
-                })
-                await asyncio.to_thread(self.db.set_sync_state, qq, source, True)
+                }
+                try:
+                    await asyncio.to_thread(self.db.save_rating_sync, qq, source, cache, rating_version)
+                except sqlite3.Error:
+                    self._logger.error("记录 Rating 同步历史失败。")
+                    return False, "Rating 同步记录保存失败，请重试。", None
             if self.medals is not None:
                 await self.medals.after_sync(qq, None)
             return True, f"同步完成。{NO_RATED_SCORES_MESSAGE}", None
@@ -679,20 +687,23 @@ class ScoreService:
             )
         if await self._binding(qq) != b:
             return False, "绑定在同步期间发生变化，请重新发送 /rtlink。", None
-        slim['_historySaved'] = await self._record_rating_snapshot(qq, slim, 'sync')
         if self.db is not None:
-            if slim['profileConfigurations']['available']:
-                try:
-                    await asyncio.to_thread(archive_configuration_resources, Path(self.db.db_path).parent, slim['profileConfigurations'])
-                    await asyncio.to_thread(self.db.add_configuration_snapshot, qq, configuration_history_payload(slim), slim['profileSyncedAt'])
-                except Exception as error:
-                    self._logger.error(f"记录配置历史失败：{error}")
-                    slim['_historySaved'] = False
-            await asyncio.to_thread(self.db.put_rating_cache, qq, slim)
-            await asyncio.to_thread(
-                self.db.kv_set, f"profile_values:{qq}:{source}", profile_rating_baseline(slim)
-            )
-            await asyncio.to_thread(self.db.set_sync_state, qq, source, True)
+            try:
+                await asyncio.to_thread(
+                    self.db.save_rating_sync, qq, source, slim, rating_version,
+                    profile_baseline=profile_rating_baseline(slim),
+                )
+            except sqlite3.Error:
+                self._logger.error("记录 Rating 同步历史失败。")
+                return False, "Rating 同步记录保存失败，请重试。", None
+        slim['_historySaved'] = await self._record_rating_snapshot(qq, slim, 'sync')
+        if self.db is not None and slim['profileConfigurations']['available']:
+            try:
+                await asyncio.to_thread(archive_configuration_resources, Path(self.db.db_path).parent, slim['profileConfigurations'])
+                await asyncio.to_thread(self.db.add_configuration_snapshot, qq, configuration_history_payload(slim), slim['profileSyncedAt'])
+            except Exception as error:
+                self._logger.error(f"记录配置历史失败：{error}")
+                slim['_historySaved'] = False
 
         if self.medals is not None:
             await self.medals.after_sync(qq, slim["profileRating"])
@@ -886,7 +897,9 @@ class ScoreService:
         recorded = analysis.get('_historySaved', False)
         rating = float((analysis.get("summary") or {}).get("rating") or 0)
         chart_count = len(analysis.get("records") or [])
-        suffix = "历史已保存（相同成绩不会重复记点）。" if recorded else "历史快照未保存，请检查日志。"
+        suffix = "同步历史已保存。" if self.db is not None else ""
+        if not recorded and self.db is not None:
+            suffix += "详细历史快照未保存，请检查日志。"
         return True, f"同步完成。{self.provider_label}有 {chart_count} 张可评级成绩，综合 Rating {rating:.2f}。{suffix}"
 
     def _records(self, analysis: dict) -> list:

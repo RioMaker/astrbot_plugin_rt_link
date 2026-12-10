@@ -231,6 +231,20 @@ CREATE TABLE IF NOT EXISTS rating_snapshots (
 CREATE INDEX IF NOT EXISTS idx_rating_snapshots_owner_time
 ON rating_snapshots(owner_id, captured_at, id);
 
+CREATE TABLE IF NOT EXISTS rating_sync_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id TEXT NOT NULL,
+    game_player_id TEXT NOT NULL,
+    server TEXT NOT NULL,
+    captured_at TEXT NOT NULL,
+    version_key TEXT NOT NULL,
+    rating REAL,
+    delta REAL,
+    legacy INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_rating_sync_history_identity
+ON rating_sync_history(owner_id, game_player_id, server, id);
+
 CREATE TABLE IF NOT EXISTS configuration_snapshots (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     owner_id TEXT NOT NULL,
@@ -287,7 +301,7 @@ class ScoreDatabase:
         with self._lock, self._conn:
             self._conn.executescript(_SCHEMA)
             self._ensure_score_columns()
-            self._conn.commit()
+            self._import_rating_snapshots()
 
     @contextmanager
     def transaction(self):
@@ -308,6 +322,47 @@ class ScoreDatabase:
         for name, sql_type in columns.items():
             if name not in existing:
                 self._conn.execute(f"ALTER TABLE scores ADD COLUMN {name} {sql_type}")
+
+    def _import_rating_snapshots(self) -> None:
+        # The marker and the import commit together, including when two opens race.
+        marker = self._conn.execute(
+            "INSERT OR IGNORE INTO kv(key, value_json, updated_at) VALUES (?, ?, ?)",
+            ("rating_sync_history_imported", "true", now_iso()),
+        )
+        if not marker.rowcount:
+            return
+        self._conn.execute(
+            """
+            WITH snapshots AS (
+                SELECT id, owner_id, game_player_id, server, captured_at,
+                    ROUND(json_extract(payload_json, '$.summary.rating'), 2) AS rating,
+                    json_array(
+                        json_extract(payload_json, '$.scoreSource'),
+                        json_extract(payload_json, '$.algorithmVersion'),
+                        json_extract(payload_json, '$.catalogVersion'),
+                        json_extract(payload_json, '$.catalogSchemaVersion')
+                    ) AS version_key
+                FROM rating_snapshots
+                WHERE game_player_id != '' AND server != ''
+                    AND CASE WHEN json_valid(payload_json)
+                        THEN json_type(payload_json, '$.summary.rating') IN ('real', 'integer')
+                    END
+            ), ordered AS (
+                SELECT *, LAG(rating) OVER series AS previous_rating,
+                    LAG(version_key) OVER series AS previous_version
+                FROM snapshots
+                WINDOW series AS (
+                    PARTITION BY owner_id, game_player_id, server ORDER BY captured_at, id
+                )
+            )
+            INSERT INTO rating_sync_history
+                (owner_id, game_player_id, server, captured_at, version_key, rating, delta, legacy)
+            SELECT owner_id, game_player_id, server, captured_at, version_key, rating,
+                CASE WHEN version_key = previous_version THEN ROUND(rating - previous_rating, 2) END,
+                1
+            FROM ordered ORDER BY captured_at, id
+            """
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -519,14 +574,16 @@ class ScoreDatabase:
 
     # -- 聚合缓存 ----------------------------------------------------------
     def put_rating_cache(self, player_id: str, payload: dict) -> None:
-        with self._lock:
-            self._conn.execute(
-                "INSERT INTO rating_cache (player_id, computed_at, payload_json) VALUES (?,?,?) "
-                "ON CONFLICT(player_id) DO UPDATE SET computed_at=excluded.computed_at, "
-                "payload_json=excluded.payload_json",
-                (player_id, now_iso(), json.dumps(payload, ensure_ascii=False)),
-            )
-            self._conn.commit()
+        with self._lock, self._conn:
+            self._write_rating_cache(player_id, payload, now_iso())
+
+    def _write_rating_cache(self, player_id, payload, timestamp) -> None:
+        self._conn.execute(
+            "INSERT INTO rating_cache (player_id, computed_at, payload_json) VALUES (?,?,?) "
+            "ON CONFLICT(player_id) DO UPDATE SET computed_at=excluded.computed_at, "
+            "payload_json=excluded.payload_json",
+            (player_id, timestamp, json.dumps(payload, ensure_ascii=False)),
+        )
 
     def get_rating_cache(self, player_id: str) -> dict | None:
         with self._lock:
@@ -541,6 +598,73 @@ class ScoreDatabase:
             return value if isinstance(value, dict) else None
         except (ValueError, TypeError):
             return None
+
+    # -- 每次同步的综合 Rating ----------------------------------------------
+    def save_rating_sync(self, owner_id, source, cache, version, *, profile_baseline=None) -> None:
+        """同步成功时原子保存评级、变化值、缓存和同步状态。"""
+        owner_id = str(owner_id)
+        meta = cache["meta"]
+        identity = (owner_id, str(meta["playerId"]), str(meta["server"]))
+        captured_at = cache["profileSyncedAt"]
+        version_key = json.dumps((source, *version), ensure_ascii=False, separators=(",", ":"))
+        rating = (cache.get("summary") or {}).get("rating")
+        with self._lock, self._conn:
+            self._write_rating_cache(owner_id, cache, captured_at)
+            previous = self._conn.execute(
+                """
+                SELECT rating, version_key FROM rating_sync_history
+                WHERE owner_id=? AND game_player_id=? AND server=? ORDER BY id DESC LIMIT 1
+                """,
+                identity,
+            ).fetchone()
+            delta = None
+            if (
+                rating is not None and previous and previous["rating"] is not None
+                and previous["version_key"] == version_key
+            ):
+                delta = round(rating - previous["rating"], 2)
+            self._conn.execute(
+                """
+                INSERT INTO rating_sync_history
+                    (owner_id, game_player_id, server, captured_at, version_key, rating, delta)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (*identity, captured_at, version_key, rating, delta),
+            )
+            if profile_baseline is not None:
+                self._write_kv(f"profile_values:{owner_id}:{source}", profile_baseline, captured_at)
+            self._write_sync_state(owner_id, source, True, captured_at)
+
+    def list_rating_sync_identities(self, owner_id) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT game_player_id AS player_id, server FROM rating_sync_history
+                WHERE owner_id=? GROUP BY game_player_id, server ORDER BY MAX(id) DESC
+                """,
+                (owner_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_rating_sync_history(self, owner_id, player_id, server, *, before=None, limit=30) -> dict:
+        sql = """
+            SELECT id, captured_at, rating, delta, legacy FROM rating_sync_history
+            WHERE owner_id=? AND game_player_id=? AND server=?
+        """
+        params = [owner_id, player_id, server]
+        if before is not None:
+            sql += " AND id<?"
+            params.append(before)
+        with self._lock:
+            rows = self._conn.execute(sql + " ORDER BY id DESC LIMIT ?", (*params, limit + 1)).fetchall()
+        items = [
+            {
+                "captured_at": row["captured_at"], "rating": row["rating"],
+                "delta": row["delta"], "legacy": bool(row["legacy"]),
+            }
+            for row in rows[:limit]
+        ]
+        return {"items": items, "next_before": str(rows[limit - 1]["id"]) if len(rows) > limit else None}
 
     # -- Rating 历史快照 ---------------------------------------------------
     def add_rating_snapshot(
@@ -673,14 +797,16 @@ class ScoreDatabase:
 
     # -- 同步状态 ----------------------------------------------------------
     def set_sync_state(self, player_id: str, source: str, ok: bool) -> None:
-        with self._lock:
-            self._conn.execute(
-                "INSERT INTO sync_state (player_id, source, last_sync_at, last_sync_ok) VALUES (?,?,?,?) "
-                "ON CONFLICT(player_id) DO UPDATE SET source=excluded.source, "
-                "last_sync_at=excluded.last_sync_at, last_sync_ok=excluded.last_sync_ok",
-                (player_id, source, now_iso(), 1 if ok else 0),
-            )
-            self._conn.commit()
+        with self._lock, self._conn:
+            self._write_sync_state(player_id, source, ok, now_iso())
+
+    def _write_sync_state(self, player_id, source, ok, timestamp) -> None:
+        self._conn.execute(
+            "INSERT INTO sync_state (player_id, source, last_sync_at, last_sync_ok) VALUES (?,?,?,?) "
+            "ON CONFLICT(player_id) DO UPDATE SET source=excluded.source, "
+            "last_sync_at=excluded.last_sync_at, last_sync_ok=excluded.last_sync_ok",
+            (player_id, source, timestamp, 1 if ok else 0),
+        )
 
     def get_sync_state(self, player_id: str) -> dict | None:
         with self._lock:

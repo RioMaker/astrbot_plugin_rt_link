@@ -6,6 +6,37 @@
 .settings-note{margin:0 24px 18px;overflow-wrap:anywhere}
 .settings-note.error{color:var(--danger)}
 #settings-panel{display:grid;gap:16px}
+.history-shortcut{margin-left:auto;font-size:13px}
+#rating-history{scroll-margin-top:12px;min-width:0}
+.rating-history-body{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:20px 24px 24px}
+.rating-history-controls,.rating-history-pager{display:flex;flex-wrap:wrap;align-items:end;gap:8px 12px}
+.rating-history-controls label{min-width:0;flex:1 1 180px;max-width:350px}
+.rating-history-pager{align-items:center}
+.rating-history-pager button{padding:8px 12px;font-size:13px}
+#history-record-pager{justify-content:flex-end;margin-top:12px}
+.rating-chart{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:8px 6px 4px;margin-bottom:12px}
+.rating-chart svg{display:block;width:100%;max-height:260px}
+.rating-chart p{padding:12px}
+.rating-chart text{fill:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.history-gridline{stroke:var(--line)}
+.history-line{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round}
+.history-point{fill:var(--accent);stroke:var(--surface);stroke-width:1.25}
+.history-point:hover{r:6}
+.rating-history-table{max-height:310px;overflow:auto;border:1px solid var(--line);border-radius:9px;font-variant-numeric:tabular-nums}
+.rating-history-table th{position:sticky;top:0;background:var(--soft)}
+.rating-history-table th,.rating-history-table td{white-space:nowrap;padding:10px 12px}
+.history-up{color:#157851;font-weight:650}
+.history-down{color:var(--danger);font-weight:650}
+:root[data-theme=dark] .history-up{color:#82e4b6}
+@media(max-width:760px){
+  .rating-history-body{padding:18px}
+  .rating-history-controls label{max-width:100%}
+  .rating-history-table table{table-layout:fixed}
+  .rating-history-table th,.rating-history-table td{white-space:normal;overflow-wrap:anywhere;padding:9px 6px}
+  .rating-history-table th:nth-child(1){width:39%}
+  .rating-history-table th:nth-child(2){width:24%}
+  .rating-history-table th:nth-child(3){width:22%}
+}
 .sync-settings-form{display:grid;gap:12px;padding:20px 24px 24px}
 .sync-toggle{display:flex;align-items:center;gap:8px;font-size:14px;color:inherit}
 .sync-toggle input{width:1.15em;height:1.15em;margin:0;accent-color:var(--accent)}

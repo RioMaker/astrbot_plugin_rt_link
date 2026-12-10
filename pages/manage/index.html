@@ -53,6 +53,42 @@
       <div id="medal-list"></div>
     </section>
     <section id="settings-panel" aria-labelledby="tab-settings" hidden>
+      <section class="panel" id="rating-history" aria-labelledby="rating-history-title">
+        <div class="section-title">
+          <h2 id="rating-history-title" tabindex="-1">RTLink 同步历史</h2>
+          <span class="muted">北京时间</span>
+        </div>
+        <div class="rating-history-body">
+          <form id="history-search" class="rating-history-controls">
+            <label>查找玩家<input id="history-query" type="search" placeholder="昵称 / 用户 ID / 玩家 ID" maxlength="100"></label>
+            <button type="submit" class="secondary">搜索</button>
+          </form>
+          <div class="rating-history-controls">
+            <label>玩家<select id="history-owner"><option value="">选择玩家</option></select></label>
+            <div class="rating-history-pager" id="history-owner-pager" hidden>
+              <button type="button" class="secondary" id="history-owner-previous">上一页</button>
+              <span id="history-owner-page" class="muted" aria-live="polite"></span>
+              <button type="button" class="secondary" id="history-owner-next">下一页</button>
+            </div>
+            <label id="history-series-field" hidden>来源、玩家 ID 和服务器<select id="history-series"></select></label>
+          </div>
+          <p id="history-owner-status" class="muted settings-status" role="status" hidden></p>
+          <p id="history-status" class="muted settings-status" role="status" hidden></p>
+          <div id="history-result" hidden>
+            <div id="history-chart" class="rating-chart"></div>
+            <div class="table-wrap rating-history-table" tabindex="0" aria-label="RTLink 逐次同步记录">
+              <table>
+                <thead><tr><th scope="col">同步时间</th><th scope="col">综合 Rating</th><th scope="col">较上次变化</th><th scope="col">记录</th></tr></thead>
+                <tbody id="history-rows"></tbody>
+              </table>
+            </div>
+            <div class="rating-history-pager" id="history-record-pager" hidden>
+              <button type="button" class="secondary" id="history-newer">较新记录</button>
+              <button type="button" class="secondary" id="history-older">较早记录</button>
+            </div>
+          </div>
+        </div>
+      </section>
       <section class="panel" aria-labelledby="sync-settings-title">
         <div class="section-title"><h2 id="sync-settings-title">成绩自动同步</h2></div>
         <form id="sync-settings-form" class="sync-settings-form">

@@ -1,3 +1,5 @@
+import { setupRatingHistory } from "./rating-history.js";
+
 const bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
 const $ = (id) => document.getElementById(id);
 const names = { kinoko: "菌菌", sakura: "Sakura" };
@@ -45,6 +47,7 @@ async function run(action, node) {
   finally { if (node) node.disabled = false; }
 }
 const api = (endpoint, params) => bridge.apiGet(`admin/${endpoint}`, params);
+const ratingHistory = setupRatingHistory(api, names);
 function ratingText(account, unbound = "当前来源未绑定") {
   if (account.rating !== null) return Number(account.rating).toFixed(2);
   if (account.rating_state === "unbound") return unbound;
@@ -166,7 +169,15 @@ function renderAccount(container, account) {
   const summary = el("div", "account-summary"), info = el("div");
   info.append(el("span", "", `${names[account.current_source]} · 当前来源 Rating`));
   if (account.rating_at) info.append(el("small", "", `Rating 更新于 ${date(account.rating_at)}`));
-  summary.append(el("strong", "", ratingText(account)), info); container.append(summary);
+  summary.append(el("strong", "", ratingText(account)), info);
+  summary.append(button("查看 RTLink 历史", "secondary history-shortcut", async () => {
+    if (dialog.open) dialog.close();
+    const loading = tab("settings", account);
+    $("rating-history").scrollIntoView({ block: "start" });
+    $("rating-history-title").focus({ preventScroll: true });
+    await loading;
+  }));
+  container.append(summary);
   if (!account.is_bot) container.append(ownedMedals(account));
   const grid = el("div", "source-grid");
   for (const source of account.sources) {
@@ -981,7 +992,7 @@ async function syncSettings(section) {
   }
 }
 
-async function tab(name) {
+async function tab(name, historyOwner) {
   state.tab = name;
   if (name !== "users") state.accountVersion++;
   for (const key of ["users", "bot", "medals", "settings"]) {
@@ -995,6 +1006,7 @@ async function tab(name) {
     users: loadUsers, bot: loadBot, medals: loadMedals,
     settings: syncSettings,
   }[name];
+  if (name === "settings") ratingHistory.open(historyOwner);
   await load();
 }
 $("tab-users").onclick = () => run(() => tab("users"));

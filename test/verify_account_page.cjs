@@ -20,14 +20,18 @@ const animationGif = "data:image/gif;base64," + (process.env.RTLINK_UI_MEDAL_GIF
 async function main() {
   fs.mkdirSync(output, { recursive: true });
   const server = http.createServer((req, res) => {
-    const file = { "/": "index.html", "/app.js": "app.js", "/style.css": "style.css" }[req.url];
+    const file = {
+      "/": "index.html", "/app.js": "app.js", "/style.css": "style.css",
+      "/rating-history.js": "rating-history.js",
+    }[req.url];
     if (!file) { res.writeHead(204); res.end(); return; }
     res.setHeader("Content-Type", file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : "text/html; charset=utf-8");
     res.end(fs.readFileSync(path.join(root, file)));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const browser = await chromium.launch({ headless: true });
+  let browser;
   try {
+    browser = await chromium.launch({ headless: true, executablePath: process.env.RTLINK_CHROMIUM });
     const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -86,6 +90,22 @@ async function main() {
             return clone({ items: window.largeWall ? collection : items, arts,
               animation_templates: [{ id: "gold_toss", name: "三维抛落" }] });
           }
+          if (endpoint === "admin/rating-history") {
+            const series = [
+              { source: "kinoko", player_id: "001234", server: "cn" },
+              { source: "sakura", player_id: "001234", server: "cn" },
+            ];
+            const selected = series.find(item => item.source === query.source) || series[0];
+            if (selected.source === "sakura") return { series, selected, items: [], next_before: null };
+            const point = (day, rating, delta, legacy = false) => ({
+              captured_at: `2026-12-${day}T16:20:10Z`, rating, delta, legacy,
+            });
+            const items = query.before ? [point("01", 9.03, null, true)] : [
+              point("06", 9.15, -0.05), point("05", 9.20, 0), point("04", 9.20, 0.10),
+              point("03", 9.10, null), point("02", null, null),
+            ];
+            return { series, selected, items, next_before: query.before ? null : "42" };
+          }
           if (endpoint === "admin/medals/animation") {
             const medal = items.find(item => item.number === query.number);
             if (!medal?.animation_template) throw new Error("尚未配置动画");
@@ -131,13 +151,17 @@ async function main() {
             }
             return account;
           }
-          if (window.failNextUsers) {
+          if (endpoint === "admin/users" && window.failNextUsers) {
             window.failNextUsers = false;
             throw new Error("读取用户记录失败，请重试。");
           }
           let filtered = rows.filter((row) => (!query.q || [row.owner_id, row.name, "001234"].some((v) => v.includes(query.q))) && (!query.source || row.bound_sources.includes(query.source)) && (query.status !== "bound" || row.bound_sources.length) && (query.status !== "unbound" || !row.bound_sources.length));
           const size = Number(query.page_size || 20), p = Math.min(Number(query.page || 1), Math.max(1, Math.ceil(filtered.length / size)));
-          return clone({ items: filtered.slice((p - 1) * size, p * size), total: filtered.length, page: p, page_size: size, stats: { total: 26, bound: 26, unbound: 0 } });
+          let players = filtered.slice((p - 1) * size, p * size);
+          if (endpoint === "admin/rating-history/users") {
+            players = players.map(({ owner_id, name }) => ({ owner_id, name }));
+          }
+          return clone({ items: players, total: filtered.length, page: p, page_size: size, stats: { total: 26, bound: 26, unbound: 0 } });
         },
         apiPost: async (endpoint, data) => {
           if (endpoint === "admin/medals/change") {
@@ -219,8 +243,8 @@ async function main() {
     assert.match(await page.locator("tbody tr").nth(1).innerText(), /管理页绑定/);
     assert.match(await page.locator("tbody tr").nth(2).innerText(), /未记录/);
     assert((await page.locator("tbody .rating").allTextContents()).includes("0.00"));
-    assert.match(await page.locator("tbody").innerText(), /暂无可评级成绩/);
-    assert.match(await page.locator("tbody").innerText(), /2026\/10\/30 10:32/);
+    assert.match(await page.locator("#users-body").innerText(), /暂无可评级成绩/);
+    assert.match(await page.locator("#users-body").innerText(), /2026\/10\/30 10:32/);
     await page.screenshot({ path: path.join(output, "users.png"), fullPage: true });
     await page.evaluate(() => { window.failNextUsers = true; });
     await page.getByRole("button", { name: "下一页", exact: true }).click();
@@ -537,6 +561,43 @@ async function main() {
     await page.getByRole("button", { name: "配置", exact: true }).click();
     assert.equal(await page.locator("#settings-panel #medal-animation-form").count(), 0);
 
+    const history = page.locator("#rating-history");
+    await history.getByText("1 / 2", { exact: true }).waitFor();
+    await history.getByRole("button", { name: "下一页" }).click();
+    await history.getByText("2 / 2", { exact: true }).waitFor();
+    await history.getByLabel("查找玩家").fill("太鼓玩家");
+    await history.getByRole("button", { name: "搜索", exact: true }).click();
+    await page.locator("#history-owner option[value='33000001']").waitFor({ state: "attached" });
+    await history.getByRole("combobox", { name: "玩家", exact: true }).selectOption("33000001");
+    const historyRows = history.locator("tbody tr");
+    await history.getByRole("img", { name: "历史 RTLink 综合 Rating 曲线" }).waitFor();
+    assert.equal(await history.locator("svg circle").count(), 4);
+    assert.match((await historyRows.first().innerText()).replace(/\s+/g, " "), /2026\/12\/07 00:20:10 9\.15/);
+    assert.deepEqual(await historyRows.locator("td:nth-child(3)").allTextContents(), ["-0.05", "0.00", "+0.10", "基线", "—"]);
+    assert(await history.evaluate(node => node.scrollWidth <= node.clientWidth));
+    assert(await history.locator(".rating-history-table").evaluate(node => node.scrollWidth <= node.clientWidth));
+    await history.screenshot({ path: path.join(output, "rating-history-mobile-dark.png") });
+    await history.getByRole("button", { name: "较早记录" }).click();
+    await history.getByText("早期快照", { exact: true }).waitFor();
+    await history.getByRole("button", { name: "较新记录" }).click();
+    await history.getByText("-0.05", { exact: true }).waitFor();
+    const historySeries = history.getByLabel("来源、玩家 ID 和服务器");
+    await historySeries.selectOption({ label: "Sakura · 001234 · cn" });
+    await history.getByText("该玩家在此来源暂无 RTLink 同步记录。", { exact: true }).waitFor();
+    assert.equal(await history.getByRole("img").isVisible(), false);
+    await page.locator("#tab-users").click();
+    await page.locator("#search").fill("太鼓玩家");
+    await page.locator("#filters").getByRole("button", { name: "搜索", exact: true }).click();
+    await page.getByRole("button", { name: "太鼓玩家", exact: true }).click();
+    await page.getByRole("button", { name: "查看 RTLink 历史", exact: true }).click();
+    await history.getByRole("img", { name: "历史 RTLink 综合 Rating 曲线" }).waitFor();
+    assert.equal(await page.locator("#account-dialog").isVisible(), false);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.evaluate(() => window.setTestTheme({ isDark: false }));
+    await history.screenshot({ path: path.join(output, "rating-history-desktop.png") });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.setTestTheme({ isDark: true }));
+
     const limit = page.getByRole("spinbutton", { name: "每条消息的查询次数上限" });
     const save = page.getByRole("button", { name: "保存配置", exact: true });
     await limit.waitFor();
@@ -713,8 +774,8 @@ async function main() {
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     assert.equal(await planFrequency.inputValue(), "weekly");
     assert.deepEqual(errors, []);
-    console.log("PASS: account flows, profiles, medals, animation cache settings, query limit, auto-sync and leaderboard settings, mobile and dark theme.");
+    console.log("PASS: account flows, profiles, Rating history, medals, animation cache settings, query limit, auto-sync and leaderboard settings, mobile and dark theme.");
     console.log(`Screenshots: ${output}`);
-  } finally { await browser.close(); await new Promise((resolve) => server.close(resolve)); }
+  } finally { await browser?.close(); await new Promise((resolve) => server.close(resolve)); }
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

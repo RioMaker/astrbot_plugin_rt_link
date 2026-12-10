@@ -543,6 +543,8 @@ def test_dashboard_auth_no_store_and_unload(system):
             "/rt_link/admin/medals/users",
             "/rt_link/admin/medals/change",
             "/rt_link/admin/medals/animation",
+            "/rt_link/admin/rating-history",
+            "/rt_link/admin/rating-history/users",
         ]
         users = routes[0][1]
         assert (await users())[2] == {"Cache-Control": "no-store"}
@@ -573,6 +575,72 @@ def test_dashboard_auth_no_store_and_unload(system):
         web.request.headers = {}
         api.close()
         assert not routes and (await users())[1] == 503
+
+    asyncio.run(run())
+
+
+def test_dashboard_shows_each_sync_with_rating_delta_and_keeps_rebound_players_separate(system):
+    async def run():
+        router, _, kinoko, sakura = system
+        api, web, routes = make_web_api(router)
+        api.plugin.context.get_config = lambda: {"dashboard": {"username": "admin"}}
+        handlers = {route: handler for route, handler, _, _ in routes}
+        history = handlers["/rt_link/admin/rating-history"]
+        players = handlers["/rt_link/admin/rating-history/users"]
+        web.request.query = {"owner_id": "qq"}
+        web.request.username = "api_key:operator"
+        assert (await history())[1] == 403
+        assert (await players())[1] == 403
+        web.request.username = "admin"
+        assert (await history())[0]["items"] == []
+
+        token = "s" * 48
+        assert (await router.bind_sakura("qq", token, nickname="太鼓玩家"))[0]
+        assert (await router.force_update("qq"))[0]
+        first = (await history())[0]["items"]
+        assert len(first) == 1 and first[0]["delta"] is None
+        calls = sakura.calls
+        await router.get_rating_text("qq")
+        assert sakura.calls == calls and (await history())[0]["items"] == first
+
+        logger = SimpleNamespace(info=lambda _: None, warning=lambda _: None)
+        await router.sync_bound_scores(asyncio.Event(), logger)
+        assert (await history())[0]["items"][0]["delta"] == 0
+        assert len(router.services["kinoko"].db.get_rating_sync_history("qq", "001234", "cn")["items"]) == 1
+
+        song = sakura.data["data"]["songs"][0]
+        notes = song["good_cnt"] + song["ok_cnt"]
+        song.update(good_cnt=notes, ok_cnt=0)
+        assert (await router.force_update("qq"))[0]
+        song.update(good_cnt=notes - notes // 5, ok_cnt=notes // 5)
+        assert (await router.force_update("qq"))[0]
+        sakura.fail = True
+        assert not (await router.force_update("qq"))[0]
+        sakura.fail = False
+        sakura.data["data"]["songs"].clear()
+        assert (await router.force_update("qq"))[0]
+
+        data, status, headers = await history()
+        assert status == 200 and headers == {"Cache-Control": "no-store"}
+        assert len(data["items"]) == 5
+        unrated, down, up, same, baseline = data["items"]
+        assert unrated["rating"] is None and unrated["delta"] is None
+        assert down["delta"] < 0 < up["delta"]
+        assert same["delta"] == 0 and baseline == first[0]
+        assert token not in json.dumps(data) and "tk_test" not in json.dumps(data)
+
+        sakura.data["taikoId"] = sakura.data["data"]["profile"]["userid"] = "007777"
+        assert (await router.bind_sakura("qq", token))[0]
+        rebound = (await history())[0]
+        assert rebound["selected"] == {"source": "sakura", "player_id": "007777", "server": "cn"}
+        assert rebound["items"] == []
+        web.request.query = {"owner_id": "qq", "source": "sakura", "player_id": "001234", "server": "cn"}
+        assert (await history())[0]["items"] == data["items"]
+        web.request.query["before"] = "9223372036854775808"
+        assert (await history())[1] == 400
+        web.request.query = {"q": "太鼓"}
+        assert (await players())[0]["items"] == [{"owner_id": "qq", "name": "太鼓玩家"}]
+        assert kinoko.calls == 2
 
     asyncio.run(run())
 
@@ -925,7 +993,7 @@ def test_plugin_wires_persistent_stores_and_routes_and_cleans_up(tmp_path, monke
         assert star.admin_api is not None
         await star.service.known_store.save({"user": {"kinoko": {"player_id": "123"}}})
         assert "known_accounts" in star._kv
-        assert len(context.registered_web_apis) == 14
+        assert len(context.registered_web_apis) == 16
         await star.terminate()
         assert not context.registered_web_apis
 

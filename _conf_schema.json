@@ -26,7 +26,8 @@
   "auto_sync_enabled": {
     "description": "启用成绩自动同步",
     "type": "bool",
-    "hint": "按计划在后台同步所有已绑定的菌菌和 Sakura 账号，包括已绑定的可可子账号。",
+    "hint": "按计划同步已绑定的菌菌和 Sakura 账号，包括可可子。查看每次变化和曲线，请打开 WebUI 侧栏「RTLink → 配置 → RTLink 同步历史」。",
+    "obvious_hint": true,
     "default": false
   },
   "auto_sync_frequency": {
