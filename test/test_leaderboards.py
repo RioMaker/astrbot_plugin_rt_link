@@ -34,7 +34,8 @@ TARGET = "qq-adapter:GroupMessage:123456789"
 
 
 def _snapshot(
-    db, owner, player, when, rating, *, server="cn", feed="kinoko", version="test"
+    db, owner, player, when, rating, *, server="cn", feed="kinoko", version="test",
+    algorithm=RATING_ALGORITHM_VERSION,
 ):
     db.save_rating_sync(
         owner,
@@ -44,29 +45,40 @@ def _snapshot(
             "summary": {"rating": rating},
             "profileSyncedAt": when.astimezone(timezone.utc).isoformat(timespec="seconds"),
         },
-        (RATING_ALGORITHM_VERSION, version, 2),
+        (algorithm, version, 2),
     )
 
 
-def test_weighted_rt_small_gain_and_first_sync_after_formula_change(tmp_path):
-    db = ScoreDatabase(tmp_path / "weighted.db")
-    start_at = START.astimezone(timezone.utc).isoformat()
-    cutoff = CUTOFF.astimezone(timezone.utc).isoformat()
-    try:
-        db.save_rating_sync("qq", "kinoko", {
-            "meta": {"playerId": "1234", "server": "cn"},
-            "summary": {"rating": 10.0}, "profileSyncedAt": start_at,
-        }, ("taiko-signal-rhythm-v2-r2-constant-cap-envelope-v1", "test", 2))
+@pytest.mark.parametrize("period", ("day", "week", "month"))
+def test_weighted_rt_board_keeps_players_visible_through_formula_change(tmp_path, period):
+    start, _ = boards.progress_window(period, END)
+    old = "taiko-signal-rhythm-v2-r2-constant-cap-envelope-v1"
+    bindings = {"qq": {"player_id": "1234"}, "duplicate": {"player_id": "1234"}}
+    members = {"qq": "玩家", "duplicate": "同一账号"}
+
+    def current():
+        (entry,) = boards._rank_progress(db, bindings, members, "cn", start, CUTOFF, "cn")
+        assert (entry.owner, entry.nickname, entry.player_id) == ("qq", "玩家", "1234")
+        return entry
+
+    with closing(ScoreDatabase(tmp_path / "weighted.db")) as db:
+        _snapshot(db, "qq", "1234", start - timedelta(seconds=1), 10, algorithm=old)
+        entry = current()
+        assert (entry.end, entry.gain, entry.pending) == (10, None, "sync")
+        _snapshot(db, "qq", "1234", start, 10.5, algorithm=old)
+        entry = current()
+        assert (entry.end, entry.gain, entry.pending) == (Decimal("10.5"), None, "sync")
+
+        _snapshot(db, "duplicate", "1234", start, 11, algorithm=old)
         _snapshot(db, "qq", "1234", END - timedelta(hours=1), 9.0)
+        entry = current()
+        assert (entry.end, entry.gain, entry.pending) == (9, None, "comparison")
+
         _snapshot(db, "qq", "1234", END, 9.00025)
         history = db.get_rating_sync_history("qq", "1234", "cn")["items"]
-        assert [point["delta"] for point in history] == [0.00025, None, None]
-        rows = db.get_rating_progress_snapshots("qq", "1234", "cn", start_at, cutoff)
-        start, end = boards._progress(rows, start_at, historical=False)
-        entry = boards.ProgressEntry("qq", "1234", "Player", start, end)
-        assert entry.ranked and entry.gain == Decimal("0.00025")
-    finally:
-        db.close()
+        assert [point["delta"] for point in history] == [0.00025, None, 0.5, None]
+        entry = current()
+        assert entry.ranked and (entry.start, entry.gain) == (9, Decimal("0.00025"))
 
 
 @pytest.mark.parametrize(("period", "instant", "start", "end"), [
@@ -232,7 +244,8 @@ def test_rank_uses_window_identity_and_comparable_snapshots(tmp_path):
         _snapshot(db, no_member, "00000004", START, 1)
         _snapshot(db, no_member, "00000004", END, 10)
 
-        ranked = boards._rank_progress(db, bindings, members, "cn", START, CUTOFF, "cn")
+        entries = boards._rank_progress(db, bindings, members, "cn", START, CUTOFF, "cn")
+        ranked = [entry for entry in entries if entry.ranked]
         assert len(ranked) == 20
         assert ranked[0].player_id == "00000002"
         assert (ranked[0].start, ranked[0].gain) == (Decimal(8), Decimal("0.30"))
@@ -241,6 +254,9 @@ def test_rank_uses_window_identity_and_comparable_snapshots(tmp_path):
             entry.owner not in {duplicate, switched, no_member} for entry in ranked
         )
         assert ranked[-1].player_id == "31000006"
+        assert [(entry.owner, entry.end, entry.pending) for entry in entries[20:]] == [
+            (switched, 9, "comparison")
+        ]
     finally:
         db.close()
 
@@ -411,11 +427,15 @@ def test_legacy_snapshots_require_known_and_matching_feeds_to_rank(tmp_path):
     members = {owner: owner for owner in ("111", "222", "333")}
     bindings = {owner: {"player_id": owner} for owner in members}
     with closing(ScoreDatabase(path)) as db:
+        entries = boards._rank_progress(db, bindings, members, "cn", start, end, "cn")
+        unknown = next(entry for entry in entries if entry.owner == "111")
+        assert (unknown.end, unknown.gain, unknown.pending) == (9, None, "sync")
         _snapshot(db, "111", "111", start + hour, 9.5)
         _snapshot(db, "333", "333", start + hour, 10)
         entries = boards._rank_progress(db, bindings, members, "cn", start, end, "cn", historical=True)
-        assert [(entry.owner, entry.gain) for entry in entries] == [
-            ("222", Decimal("0.30")), ("333", Decimal("0.20")),
+        assert [(entry.owner, entry.gain, entry.pending) for entry in entries] == [
+            ("222", Decimal("0.30"), None), ("333", Decimal("0.20"), None),
+            ("111", None, "comparison"),
         ]
 
         _snapshot(db, "111", "111", start + 2 * hour, 9.9)
@@ -423,6 +443,26 @@ def test_legacy_snapshots_require_known_and_matching_feeds_to_rank(tmp_path):
         assert [(entry.owner, entry.gain) for entry in entries] == [
             ("111", Decimal("0.40")), ("222", Decimal("0.30")), ("333", Decimal("0.20")),
         ]
+
+
+def test_unversioned_reading_during_period_keeps_confirmed_progress_when_available(tmp_path):
+    hour = timedelta(hours=1)
+    with closing(ScoreDatabase(tmp_path / "legacy.db")) as db:
+        def current():
+            (entry,) = boards._rank_progress(
+                db, {"111": {"player_id": "123"}}, {"111": "玩家"}, "cn", START, CUTOFF, "cn"
+            )
+            return entry
+
+        _snapshot(db, "111", "123", START - hour, 8)
+        _snapshot(db, "111", "123", START, 10, algorithm="")
+        entry = current()
+        assert (entry.end, entry.gain, entry.pending) == (10, None, "sync")
+
+        _snapshot(db, "111", "123", START + hour, 8.3)
+        _snapshot(db, "111", "123", END, 11, algorithm="")
+        entry = current()
+        assert (entry.end, entry.gain) == (Decimal("8.3"), Decimal("0.30"))
 
 
 @pytest.fixture
@@ -598,6 +638,8 @@ def test_unranked_pages_have_no_podium_and_survive_avatar_failures(tmp_path, mon
         for i in range(20)
     ]
     entries.append(boards.ProgressEntry("21", "10021", "新人", None, Decimal("7.19")))
+    entries.append(boards.ProgressEntry("22", "10022", "旧算法玩家", None, Decimal("9.53"), "sync"))
+    entries.append(boards.ProgressEntry("23", "10023", "升级后已同步", None, Decimal("8.35"), "comparison"))
     labels = []
     original = ImageDraw.ImageDraw.text
 
@@ -647,9 +689,12 @@ def test_unranked_pages_have_no_podium_and_survive_avatar_failures(tmp_path, mon
         assert any("2026.12.01 00:00 – 2027.01.01 00:00" in label for label in labels)
         assert any("截至 12.07 20:00" in label for label in labels)
         assert labels.count("+0.00") == 20
-        assert labels.count("—") == 22
+        assert labels.count("—") == 24
         assert not {"1", "2", "3", "04"}.intersection(labels)
         assert "新加入" in labels and "7.19" in labels
+        assert {"旧算法玩家", "10022", "上次 9.53", "待同步"} <= set(labels)
+        assert {"升级后已同步", "10023", "8.35", "待比较"} <= set(labels)
+        assert labels.count("1 人") == 1
         assert any("1 / 2" in label for label in labels)
         assert any("2 / 2" in label for label in labels)
         await publisher._publish(schedule, END)
@@ -657,6 +702,7 @@ def test_unranked_pages_have_no_podium_and_survive_avatar_failures(tmp_path, mon
         labels.clear()
         await publisher._render(schedule, END, boards.progress_query_window("month", "11", END))
         assert "期末 RT" in labels and "当前 RT" not in labels
+        assert labels.count("缺少可比记录") == 2
         assert any("历史榜" in label and "2026.12.01 00:00" in label for label in labels)
         assert not any("截至" in label for label in labels)
         assert not list(tmp_path.glob("leaderboard-*"))

@@ -135,8 +135,8 @@ def render_progress_leaderboard(
     entries = entries[:LIMIT]
     ranked = [entry for entry in entries if entry.ranked]
     podium_entries = ranked[:3]
-    regular = ranked[3:] + [entry for entry in entries if entry.gain == 0]
-    newcomers = [entry for entry in entries if entry.start is None]
+    regular = ranked[3:] + [entry for entry in entries if entry.gain == 0 or entry.pending]
+    newcomers = [entry for entry in entries if entry.newcomer]
     table_y = 538 if podium_entries or not entries else 148
     height = (
         table_y
@@ -168,6 +168,7 @@ def render_progress_leaderboard(
     )
     historical = as_of >= end
     rt_label = "期末 RT" if historical else "当前 RT"
+    pending_labels = {"sync": "待同步", "comparison": "待比较"}
     status = "历史榜" if historical else f"截至 {as_of:%m.%d %H:%M}"
     date_text = f"{start:%Y.%m.%d %H:%M} – {end:%Y.%m.%d %H:%M}   ·   {status}（北京时间）"
     draw.text((560, 107), date_text, font=_font(25, True), fill=INK, anchor="mm")
@@ -249,9 +250,16 @@ def render_progress_leaderboard(
         label(245, y, _fit_label(entry.nickname, 195, 26), 26, anchor="lm")
         id_size = min(23, int(184 * 23 / _font(23).getlength(entry.player_id)))
         label(552, y, entry.player_id, id_size, MUTED)
-        label(831, y, format_total_rt(entry.end), 28, anchor="rm")
+        rt = format_total_rt(entry.end)
+        if entry.pending == "sync":
+            label(831, y, f"上次 {rt}", 24, MUTED, "rm")
+        else:
+            label(831, y, rt, 28, anchor="rm")
         if entry.gain is None:
-            label(978, y, "—", 26, MUTED)
+            gain_label = pending_labels.get(entry.pending, "—")
+            if historical and entry.pending:
+                gain_label = "缺少可比记录"
+            label(978, y, gain_label, 24, MUTED)
         else:
             label(
                 1030,
@@ -291,6 +299,8 @@ def render_progress_leaderboard(
                 y += 42
         draw.line((62, y - 12, 1058, y - 12), fill="#283971")
         footer = "仅 RT 上升的玩家参与排名，涨幅为 0 的玩家仍在榜上"
+        if not historical and any(entry.pending for entry in entries):
+            footer = "可用 /rtlink update 同步 RT，同评分版本、同来源的两条记录可计算涨幅"
         if pages > 1:
             footer += f"   ·   {page} / {pages}"
         label(560, height - 32, footer, 22, "#bfceed")

@@ -8,6 +8,7 @@ from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal
 
 import aiohttp
 
@@ -224,6 +225,7 @@ class ProgressEntry:
     nickname: str
     start: Decimal | None
     end: Decimal
+    pending: Literal["sync", "comparison"] | None = None
 
     @property
     def gain(self):
@@ -235,31 +237,51 @@ class ProgressEntry:
     def ranked(self):
         return self.gain is not None and self.gain > 0
 
+    @property
+    def newcomer(self):
+        return self.start is None and self.pending is None
+
 
 def _progress(rows, start_at, *, historical):
     rated = [
         row for row in rows
         if type(row["rating"]) in (int, float) and 0 <= row["rating"] <= MAX_PLAYER_RATING
     ]
-    known = [row for row in rated if row["score_source"] and row["algorithm"]]
-    if not known:
+    if not rated:
         return None
-    last = known[-1]
-    if not historical and last["algorithm"] != RATING_ALGORITHM_VERSION:
-        return None
+
+    # Preserve the last reading for display. Only compare the most recent
+    # continuous scoring version, using observations with a known feed.
+    known = []
+    version = None
+    for row in reversed(rated):
+        if not row["algorithm"]:
+            continue
+        row_version = (row["algorithm"], row["catalog"], row["catalog_schema"])
+        if version is None:
+            version = row_version
+        elif row_version != version:
+            break
+        if row["score_source"]:
+            known.append(row)
+    last_reading = rated[-1]
+    if (
+        not known
+        or (not historical and known[0]["algorithm"] != RATING_ALGORITHM_VERSION)
+        or known[0]["captured_at"] < start_at <= last_reading["captured_at"]
+    ):
+        return None, Decimal(str(last_reading["rating"])), "sync"
+
+    last = known[0]
     latest = Decimal(str(last["rating"]))
     if last["captured_at"] < start_at:
-        return latest, latest
+        return latest, latest, None
     if len(rated) == 1:
-        return None, latest
+        return None, latest, None
 
-    # Compare the latest continuous scoring version, keeping separate baselines
-    # for each feed so a temporary fallback does not erase confirmed progress.
-    version = (last["algorithm"], last["catalog"], last["catalog_schema"])
+    # A temporary fallback to another feed does not erase confirmed progress.
     by_feed = {}
-    for row in reversed(known):
-        if (row["algorithm"], row["catalog"], row["catalog_schema"]) != version:
-            break
+    for row in known:
         by_feed.setdefault(row["score_source"], []).append(row)
 
     comparable = {
@@ -267,12 +289,12 @@ def _progress(rows, start_at, *, historical):
         if len(points) > 1 and points[0]["captured_at"] >= start_at
     }
     if not comparable:
-        return None
+        return None, latest, "comparison"
     feed = max(comparable, key=lambda name: (name == "kinoko", comparable[name][0]["captured_at"]))
     points = comparable[feed]
     before = Decimal(str(points[-1]["rating"]))
     after = Decimal(str(points[0]["rating"]))
-    return (before, after) if round(after - before, TOTAL_RT_DIGITS) >= 0 else None
+    return (before, after, None) if round(after - before, TOTAL_RT_DIGITS) >= 0 else None
 
 
 def _rank_progress(db, bindings, members, server, start, end, default_server, *, historical=False):
@@ -296,7 +318,8 @@ def _rank_progress(db, bindings, members, server, start, end, default_server, *,
             rows.append(ProgressEntry(owner, player_id, nickname or player_id, *period))
     rows.sort(
         key=lambda entry: (
-            entry.gain is None, -(entry.gain or 0), -entry.end, entry.player_id, entry.owner
+            entry.gain is None, -(entry.gain or 0), entry.pending == "sync",
+            -entry.end, entry.player_id, entry.owner
         )
     )
     by_player = {}
