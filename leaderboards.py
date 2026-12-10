@@ -237,42 +237,41 @@ class ProgressEntry:
 
 
 def _progress(rows, start_at, *, historical):
-    if not rows:
+    rated = [
+        row for row in rows
+        if type(row["rating"]) in (int, float) and 0 <= row["rating"] <= MAX_PLAYER_RATING
+    ]
+    known = [row for row in rated if row["score_source"] and row["algorithm"]]
+    if not known:
         return None
-    first = last = rows[-1]
-    # A completed period may predate the current algorithm. Still require a
-    # continuous comparable segment below, never a gain across versions.
-    if not last["algorithm"] or (not historical and last["algorithm"] != RATING_ALGORITHM_VERSION):
+    last = known[-1]
+    if not historical and last["algorithm"] != RATING_ALGORITHM_VERSION:
         return None
+    latest = Decimal(str(last["rating"]))
     if last["captured_at"] < start_at:
-        rows = [last]  # The baseline is also the latest known value.
-    # Walk back through a continuous stretch on the same algorithm, catalog and feed.
-    # Older rows lack score_source and are still usable within the same version.
-    source = last["score_source"]
+        return latest, latest
+    if len(rated) == 1:
+        return None, latest
+
+    # Compare the latest continuous scoring version, keeping separate baselines
+    # for each feed so a temporary fallback does not erase confirmed progress.
     version = (last["algorithm"], last["catalog"], last["catalog_schema"])
-    for row in reversed(rows[:-1]):
+    by_feed = {}
+    for row in reversed(known):
         if (row["algorithm"], row["catalog"], row["catalog_schema"]) != version:
             break
-        if source and row["score_source"] and row["score_source"] != source:
-            break
-        source = source or row["score_source"]
-        first = row
-        if row["captured_at"] < start_at:
-            break
-    before, after = first["rating"], last["rating"]
-    if not all(
-        type(value) in (int, float) and 0 <= value <= MAX_PLAYER_RATING
-        for value in (before, after)
-    ):
+        by_feed.setdefault(row["score_source"], []).append(row)
+
+    comparable = {
+        feed: points for feed, points in by_feed.items()
+        if len(points) > 1 and points[0]["captured_at"] >= start_at
+    }
+    if not comparable:
         return None
-    before, after = Decimal(str(before)), Decimal(str(after))
-    if first is last:
-        # A feed or version change is not a first sync.
-        if len(rows) > 1:
-            return None
-        if last["captured_at"] >= start_at and not last.get("repeated_sync"):
-            return None, after
-        # No change since the baseline, including deduplicated syncs.
+    feed = max(comparable, key=lambda name: (name == "kinoko", comparable[name][0]["captured_at"]))
+    points = comparable[feed]
+    before = Decimal(str(points[-1]["rating"]))
+    after = Decimal(str(points[0]["rating"]))
     return (before, after) if round(after - before, 2) >= 0 else None
 
 

@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from io import BytesIO
@@ -18,10 +20,12 @@ mock.install()
 
 import leaderboards as boards
 import main
+import service as score_service
+from api_client import KinokoAPIError
 from auto_sync import BEIJING, SyncSchedule
 from leaderboard_image import _drum_face, _portrait, render_progress_leaderboard
 from rating import RATING_ALGORITHM_VERSION
-from storage import ScoreDatabase
+from storage import ScoreDatabase, load_charts
 
 END = datetime(2026, 12, 7, 20, tzinfo=BEIJING)
 START = END - timedelta(days=7)
@@ -30,20 +34,17 @@ TARGET = "qq-adapter:GroupMessage:123456789"
 
 
 def _snapshot(
-    db, owner, player, when, rating, *, server="cn", feed=None, version="test"
+    db, owner, player, when, rating, *, server="cn", feed="kinoko", version="test"
 ):
-    db.add_rating_snapshot(
+    db.save_rating_sync(
         owner,
-        "sync",
+        feed,
         {
             "meta": {"playerId": player, "server": server},
             "summary": {"rating": rating},
-            "algorithmVersion": RATING_ALGORITHM_VERSION,
-            "catalogVersion": version,
-            "catalogSchemaVersion": 2,
-            "scoreSource": feed,
+            "profileSyncedAt": when.astimezone(timezone.utc).isoformat(timespec="seconds"),
         },
-        when.astimezone(timezone.utc).isoformat(timespec="seconds"),
+        (RATING_ALGORITHM_VERSION, version, 2),
     )
 
 
@@ -154,7 +155,7 @@ def test_annual_history_survives_restart_and_midnight_is_counted_once(tmp_path):
         assert gain("month", END) == 2
         assert gain("day", end - second) == 1
         assert gain("year", end) == gain("day", end) == 1
-        assert len(db.get_rating_snapshots("111")) == 5
+        assert len(db.get_rating_sync_history("111", "123", "cn")["items"]) == 5
     finally:
         db.close()
 
@@ -256,7 +257,7 @@ def test_zero_gain_and_newcomers_do_not_take_ranks(tmp_path):
         db.close()
 
 
-def test_duplicate_sync_is_zero_only_for_same_identity_and_feed(tmp_path):
+def test_only_a_second_comparable_rating_can_make_a_newcomers_gain_zero(tmp_path):
     db = ScoreDatabase(tmp_path / "scores.db")
     first = START + timedelta(days=1)
 
@@ -282,10 +283,254 @@ def test_duplicate_sync_is_zero_only_for_same_identity_and_feed(tmp_path):
         sync(END + timedelta(seconds=1))
         assert current().gain is None
         sync(END)
+        assert current().gain is None
+        _snapshot(db, "111", "123", END, 8.32, feed="kinoko")
         assert current().gain == 0
-        assert len(db.get_rating_snapshots("111")) == 1
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("period", ("day", "week", "month"))
+def test_current_and_historical_boards_keep_primary_progress_through_fallback(
+    tmp_path, monkeypatch, period
+):
+    start, end = boards.progress_window(period, END)
+    second = timedelta(seconds=1)
+    bindings = {"111": {"player_id": "123"}}
+    observations = []
+
+    class Clock(datetime):
+        at = start + 2 * second
+
+        @classmethod
+        def now(cls, tz):
+            return cls.at.astimezone(tz)
+
+    async def load_bindings():
+        return bindings
+
+    async def load_members(_context, _schedule):
+        return {"111": "玩家"}
+
+    async def load_avatars(_entries):
+        return {}
+
+    def render(entries, _avatars, window_start, window_end, output, **_kwargs):
+        assert (window_start, window_end) == (start, end)
+        observations.append([(entry.start, entry.end, entry.gain) for entry in entries])
+        output.write(b"leaderboard")
+
+    monkeypatch.setattr(boards, "datetime", Clock)
+    monkeypatch.setattr(boards, "_group_members", load_members)
+    monkeypatch.setattr(boards, "_load_avatars", load_avatars)
+    monkeypatch.setitem(boards.RENDERERS, "progress", render)
+
+    with closing(ScoreDatabase(tmp_path / "scores.db")) as db:
+        service = SimpleNamespace(
+            store=SimpleNamespace(load=load_bindings), db=db, default_server="cn",
+        )
+        publisher = boards.LeaderboardPublisher(None, service, tmp_path, None)
+        _snapshot(db, "111", "123", start - 2 * second, 8)
+        _snapshot(db, "111", "123", start - second, 8.9, feed="hiroba")
+        _snapshot(db, "111", "123", start, 8.3)
+        _snapshot(db, "111", "123", start + second, 9, feed="hiroba")
+        _snapshot(db, "111", "123", start + 2 * second, 9.2, feed="hiroba")
+        _snapshot(db, "111", "123", start + 3 * second, 8.6)
+        _snapshot(db, "111", "123", end, 11)
+
+        async def query(date=""):
+            assert await publisher.preview({}, "qq", "123456789", period, date) == [b"leaderboard"]
+
+        asyncio.run(query())
+        Clock.at = start + 3 * second
+        asyncio.run(query())
+        Clock.at = end
+        asyncio.run(query(start.date().isoformat()))
+        assert observations == [
+            [(Decimal(8), Decimal("8.3"), Decimal("0.30"))],
+            [(Decimal(8), Decimal("8.6"), Decimal("0.60"))],
+            [(Decimal(8), Decimal("8.6"), Decimal("0.60"))],
+        ]
+
+
+def test_legacy_snapshots_require_known_and_matching_feeds_to_rank(tmp_path):
+    path = tmp_path / "legacy.db"
+    start, end = boards.progress_window("day", END)
+    hour = timedelta(hours=1)
+    with closing(sqlite3.connect(path)) as legacy, legacy:
+        legacy.execute("""
+            CREATE TABLE rating_snapshots (
+                id INTEGER PRIMARY KEY, owner_id TEXT, game_player_id TEXT, server TEXT,
+                captured_at TEXT, trigger TEXT, payload_json TEXT
+            )
+        """)
+        for owner, when, rating, feed in (
+            ("111", start - hour, 8, None),
+            ("111", start, 9, None),
+            ("222", start - hour, 7, "kinoko"),
+            ("222", start, 7.3, "kinoko"),
+            ("333", start - hour, 8, "hiroba"),
+            ("333", start, 8.2, "hiroba"),
+        ):
+            payload = {
+                "summary": {"rating": rating},
+                "algorithmVersion": RATING_ALGORITHM_VERSION,
+                "catalogVersion": "test",
+                "catalogSchemaVersion": 2,
+            }
+            if feed is not None:
+                payload["scoreSource"] = feed
+            legacy.execute(
+                "INSERT INTO rating_snapshots VALUES (NULL, ?, ?, 'cn', ?, 'sync', ?)",
+                (owner, owner, when.astimezone(timezone.utc).isoformat(), json.dumps(payload)),
+            )
+
+    members = {owner: owner for owner in ("111", "222", "333")}
+    bindings = {owner: {"player_id": owner} for owner in members}
+    with closing(ScoreDatabase(path)) as db:
+        _snapshot(db, "111", "111", start + hour, 9.5)
+        _snapshot(db, "333", "333", start + hour, 10)
+        entries = boards._rank_progress(db, bindings, members, "cn", start, end, "cn", historical=True)
+        assert [(entry.owner, entry.gain) for entry in entries] == [
+            ("222", Decimal("0.30")), ("333", Decimal("0.20")),
+        ]
+
+        _snapshot(db, "111", "111", start + 2 * hour, 9.9)
+        entries = boards._rank_progress(db, bindings, members, "cn", start, end, "cn", historical=True)
+        assert [(entry.owner, entry.gain) for entry in entries] == [
+            ("111", Decimal("0.40")), ("222", Decimal("0.30")), ("333", Decimal("0.20")),
+        ]
+
+
+@pytest.fixture
+def sync_player(tmp_path, monkeypatch):
+    charts = load_charts(Path(main.__file__).parent / "resource" / "charts.v1.json.gz")
+    (song, _), chart = next(
+        (key, value) for key, value in charts.items()
+        if key[1] == 4 and value.get("totalNotes", 0) >= 300
+    )
+    notes = chart["totalNotes"]
+    store = score_service.MemoryBindingsStore({
+        "111": {"apikey": "offline", "player_id": "123", "server": "cn"},
+    })
+
+    class Client:
+        level = 4
+        ok = 60
+
+        def kinoko(self, *_args):
+            row = {
+                "song_no": song,
+                "level": self.level,
+                "good_cnt": notes - self.ok,
+                "ok_cnt": self.ok,
+                "ng_cnt": 0,
+                "high_score": 1_000_000 - 1_000 * self.ok,
+            }
+            played = {"userid": "123", "server": "cn", "scoreInfo": [row]}
+            return {"data": {"playedRecords": played}}
+
+        def hiroba(self, *_args):
+            raise KinokoAPIError("offline fixture")
+
+    class Clock(datetime):
+        at = END
+
+        @classmethod
+        def now(cls, tz):
+            return cls.at.astimezone(tz)
+
+    def sync(at, *, fetched_at=None):
+        Clock.at = at
+        timestamp = at.astimezone(timezone.utc).isoformat()
+        fetched = (fetched_at or at).astimezone(timezone.utc).isoformat()
+        replace_scores = db.replace_scores
+
+        def store_scores(owner, source, rows, **options):
+            return replace_scores(owner, source, rows, fetched_at=fetched, **options)
+
+        with monkeypatch.context() as scope:
+            scope.setattr("storage.now_iso", lambda: timestamp)
+            scope.setattr(db, "replace_scores", store_scores)
+            return asyncio.run(service.force_update("111"))
+
+    def day(at, *, historical=False):
+        start, end = boards.progress_window("day", at)
+        return boards._rank_progress(
+            db, {"111": {"player_id": "123"}}, {"111": "玩家"}, "cn",
+            start, end, "cn", historical=historical,
+        )
+
+    monkeypatch.setattr(score_service, "datetime", Clock)
+    client = Client()
+    with closing(ScoreDatabase(tmp_path / "scores.db")) as db:
+        service = score_service.ScoreService(store, lambda _: client, charts, db)
+        yield db, client, sync, day
+
+
+@pytest.mark.parametrize("crosses_midnight", (False, True))
+def test_first_rating_and_unchanged_resync_follow_rated_observations(sync_player, crosses_midnight):
+    db, client, sync, day = sync_player
+    start, _ = boards.progress_window("day", END)
+    second = timedelta(seconds=1)
+    if not crosses_midnight:
+        client.level = 3
+        assert sync(start)[0]
+        assert not day(start)
+
+    client.level = 4
+    fetched_at = start - second if crosses_midnight else start + second
+    assert sync(start + second, fetched_at=fetched_at)[0]
+    assert day(start)[0].gain is None
+    assert sync(start + 2 * second)[0]
+    assert day(start)[0].gain == 0
+    assert len(db.get_rating_snapshots("111")) == 1
+
+
+def test_failed_detailed_snapshot_does_not_move_gain_to_retry_day(sync_player, monkeypatch):
+    db, client, sync, day = sync_player
+    start, end = boards.progress_window("day", END)
+    second = timedelta(seconds=1)
+    assert sync(start - second)[0]
+    client.ok = 4
+
+    def fail_snapshot(*_args, **_kwargs):
+        raise sqlite3.OperationalError("simulated detailed history failure")
+
+    with monkeypatch.context() as scope:
+        scope.setattr(db, "add_rating_snapshot", fail_snapshot)
+        assert sync(end - second)[0]
+
+    assert len(db.get_rating_snapshots("111")) == 1
+    (entry,) = day(start)
+    assert entry.gain > 0
+    assert entry.end == Decimal(str(db.get_rating_cache("111")["summary"]["rating"]))
+    assert sync(end + second)[0]
+    assert day(start, historical=True) == [entry]
+    assert day(end)[0].gain == 0
+
+
+def test_failed_rating_transaction_reports_failure_and_retries_cleanly(sync_player):
+    db, client, sync, day = sync_player
+    start, _ = boards.progress_window("day", END)
+    second = timedelta(seconds=1)
+    assert sync(start - second)[0]
+    old_rating = db.get_rating_cache("111")
+    client.ok = 4
+    with db.transaction() as connection:
+        connection.execute("""
+            CREATE TRIGGER fail_rating_sync BEFORE INSERT ON rating_sync_history
+            BEGIN SELECT RAISE(ABORT, 'simulated rating history failure'); END
+        """)
+    ok, message = sync(start)
+    assert not ok and "保存失败" in message
+    assert db.get_rating_cache("111") == old_rating
+    assert day(start)[0].gain == 0
+    with db.transaction() as connection:
+        connection.execute("DROP TRIGGER fail_rating_sync")
+    assert sync(start + second)[0]
+    assert day(start)[0].gain > 0
+    assert len(db.get_rating_sync_history("111", "123", "cn")["items"]) == 2
 
 
 def test_missing_or_unreadable_portraits_use_stable_random_drums():

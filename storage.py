@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """rt_link 本地存储层：谱面数据加载 + SQLite 成绩/缓存存储 + 空间计量。
 
 设计目标：
@@ -15,7 +14,6 @@ import json
 import os
 import sqlite3
 import threading
-import time
 import zlib
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -244,6 +242,8 @@ CREATE TABLE IF NOT EXISTS rating_sync_history (
 );
 CREATE INDEX IF NOT EXISTS idx_rating_sync_history_identity
 ON rating_sync_history(owner_id, game_player_id, server, id);
+CREATE INDEX IF NOT EXISTS idx_rating_sync_history_window
+ON rating_sync_history(owner_id, game_player_id, server, captured_at, id);
 
 CREATE TABLE IF NOT EXISTS configuration_snapshots (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -722,44 +722,37 @@ class ScoreDatabase:
         return result
 
     def get_rating_progress_snapshots(self, owner, player_id, server, start, end):
-        """Read the last baseline before start and observations in [start, end)."""
+        """Read rated syncs in the window and the last baseline for each scoring version and feed."""
+        identity = (owner, player_id, server)
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT captured_at,
-                    json_extract(payload_json, '$.summary.rating') AS rating,
-                    json_extract(payload_json, '$.algorithmVersion') AS algorithm,
-                    json_extract(payload_json, '$.catalogVersion') AS catalog,
-                    json_extract(payload_json, '$.catalogSchemaVersion') AS catalog_schema,
-                    json_extract(payload_json, '$.scoreSource') AS score_source
-                FROM rating_snapshots
-                WHERE owner_id=? AND game_player_id=? AND server=? AND captured_at<?
-                    AND json_valid(payload_json)
-                    AND (captured_at>=? OR id=(
-                        SELECT id FROM rating_snapshots
-                        WHERE owner_id=? AND game_player_id=? AND server=? AND captured_at<?
-                            AND json_valid(payload_json)
-                        ORDER BY captured_at DESC, id DESC LIMIT 1
-                    ))
+                WITH prior AS (
+                    SELECT id, captured_at, rating, version_key,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY version_key ORDER BY captured_at DESC, id DESC
+                        ) AS position
+                    FROM rating_sync_history
+                    WHERE owner_id=? AND game_player_id=? AND server=?
+                        AND captured_at<? AND rating IS NOT NULL
+                ), points AS (
+                    SELECT id, captured_at, rating, version_key FROM prior WHERE position=1
+                    UNION ALL
+                    SELECT id, captured_at, rating, version_key FROM rating_sync_history
+                    WHERE owner_id=? AND game_player_id=? AND server=?
+                        AND captured_at>=? AND captured_at<? AND rating IS NOT NULL
+                )
+                SELECT captured_at, rating,
+                    json_extract(version_key, '$[0]') AS score_source,
+                    json_extract(version_key, '$[1]') AS algorithm,
+                    json_extract(version_key, '$[2]') AS catalog,
+                    json_extract(version_key, '$[3]') AS catalog_schema
+                FROM points
                 ORDER BY captured_at, id
                 """,
-                (owner, player_id, server, end, start, owner, player_id, server, start),
+                (*identity, start, *identity, start, end),
             ).fetchall()
-            snapshots = [dict(row) for row in rows]
-            if len(snapshots) == 1 and snapshots[0]["captured_at"] >= start:
-                # Identical scores produce no new Rating point. Count only the
-                # selected feed: one sync can fetch both Kinoko and Hiroba.
-                point = snapshots[0]
-                point["repeated_sync"] = self._conn.execute(
-                    """
-                    SELECT 1 FROM score_syncs
-                    WHERE owner_id=? AND game_player_id=? AND server=? AND source=?
-                        AND fetched_at>=? AND fetched_at<? AND current_count>0
-                    LIMIT 1 OFFSET 1
-                    """,
-                    (owner, player_id, server, point["score_source"], start, end),
-                ).fetchone() is not None
-        return snapshots
+        return [dict(row) for row in rows]
 
     def add_configuration_snapshot(self, owner_id, payload, captured_at=None) -> bool:
         """Append only if scoring inputs changed since the last compatible sync."""
