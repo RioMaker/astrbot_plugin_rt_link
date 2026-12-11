@@ -23,7 +23,12 @@ import main
 import service as score_service
 from api_client import KinokoAPIError
 from auto_sync import BEIJING, SyncSchedule
-from leaderboard_image import _drum_face, _portrait, render_progress_leaderboard
+from leaderboard_image import (
+    BACKGROUND,
+    _drum_face,
+    _portrait,
+    render_progress_leaderboard,
+)
 from rating import RATING_ALGORITHM_VERSION
 from storage import ScoreDatabase, load_charts
 
@@ -632,7 +637,33 @@ def test_template_is_4_by_5_and_crops_avatars_as_circles(tmp_path):
         assert result.getpixel((190, 591)) == result.getpixel((172, 591))
 
 
-def test_unranked_pages_have_no_podium_and_survive_avatar_failures(tmp_path, monkeypatch):
+@pytest.mark.parametrize("gainers", [1, 2, 3])
+def test_first_page_podium_only_awards_confirmed_gains(gainers, monkeypatch):
+    entries = [
+        boards.ProgressEntry(
+            str(i), str(10000 + i), f"鼓手{i}", Decimal(8),
+            Decimal("8.00025") if i <= gainers else Decimal(8),
+        )
+        for i in range(1, 4)
+    ]
+    labels = {}
+    original = ImageDraw.ImageDraw.text
+
+    def record(self, xy, text, *args, **kwargs):
+        labels[xy] = text
+        return original(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", record)
+    render_progress_leaderboard(
+        entries, {}, *boards.progress_window("day", END), BytesIO(), period="day", as_of=END,
+    )
+    seats = ((561, 343, 480), (258, 343, 488), (857, 347, 495))
+    for rank, (x, name_y, rank_y) in enumerate(seats, 1):
+        assert labels[x, rank_y] == str(rank)
+        assert labels[x, name_y] == (f"鼓手{rank}" if rank <= gainers else "空缺")
+
+
+def test_unranked_board_keeps_first_page_podium_with_failed_avatars(tmp_path, monkeypatch):
     entries = [
         boards.ProgressEntry(str(i), str(10000 + i), f"鼓手{i}", Decimal(8), Decimal(8))
         for i in range(20)
@@ -690,7 +721,18 @@ def test_unranked_pages_have_no_podium_and_survive_avatar_failures(tmp_path, mon
         assert any("截至 12.07 20:00" in label for label in labels)
         assert labels.count("+0.00") == 20
         assert labels.count("—") == 24
-        assert not {"1", "2", "3", "04"}.intersection(labels)
+        assert all(labels.count(rank) == 1 for rank in ("1", "2", "3"))
+        assert labels.count("本期暂无可确认的涨分") == 1
+        assert "04" not in labels
+        with (
+            Image.open(BytesIO(preview[0])) as first,
+            Image.open(BytesIO(preview[1])) as second,
+            Image.open(BACKGROUND) as template,
+        ):
+            # The gold, silver and bronze steps are part of the background artwork.
+            steps = (110, 422, 1010, 462)
+            assert first.crop(steps).tobytes() == template.crop(steps).tobytes()
+            assert second.getpixel((50, 158)) == template.getpixel((50, 548))
         assert "新加入" in labels and "7.19" in labels
         assert {"旧算法玩家", "10022", "上次 9.53", "待同步"} <= set(labels)
         assert {"升级后已同步", "10023", "8.35", "待比较"} <= set(labels)

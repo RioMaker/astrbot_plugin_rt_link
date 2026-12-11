@@ -22,6 +22,11 @@ LIMIT = 20
 INK = "#f4f5ff"
 MUTED = "#acbde1"
 GAIN = "#74e2b7"
+PODIUM = (
+    (561, 228, 178, 646, 151, 82, 343, 372, 403, 480, "crown-ap.png", "#fff2b9"),
+    (258, 244, 156, 337, 181, 74, 343, 374, 406, 488, "crown-fc.png", "#dce6ef"),
+    (857, 251, 156, 937, 185, 74, 347, 377, 407, 495, "crown-clear.png", "#f2dfeb"),
+)
 
 
 def _fit_label(label, width, size):
@@ -134,10 +139,13 @@ def render_progress_leaderboard(
 ):
     entries = entries[:LIMIT]
     ranked = [entry for entry in entries if entry.ranked]
-    podium_entries = ranked[:3]
-    regular = ranked[3:] + [entry for entry in entries if entry.gain == 0 or entry.pending]
+    podium = PODIUM if page == 1 else ()
+    podium_entries = ranked[: len(podium)]
+    regular = ranked[len(podium) :] + [
+        entry for entry in entries if entry.gain == 0 or entry.pending
+    ]
     newcomers = [entry for entry in entries if entry.newcomer]
-    table_y = 538 if podium_entries or not entries else 148
+    table_y = 538 if podium else 148
     height = (
         table_y
         + 44
@@ -154,7 +162,7 @@ def render_progress_leaderboard(
         image.paste(source.crop((0, 0, 1120, table_y + 44)))
         # The template's short date caption had rules on either side at y=109.
         image.paste(source.crop((0, 103, 1120, 108)), (0, 108))
-        if table_y != 538:
+        if not podium:
             image.paste(source.crop((0, 538, 1120, 582)), (0, table_y))
     draw = ImageDraw.Draw(image)
     title = {"day": "进步日榜", "week": "进步周榜", "month": "进步月榜"}[period]
@@ -173,12 +181,9 @@ def render_progress_leaderboard(
     date_text = f"{start:%Y.%m.%d %H:%M} – {end:%Y.%m.%d %H:%M}   ·   {status}（北京时间）"
     draw.text((560, 107), date_text, font=_font(25, True), fill=INK, anchor="mm")
 
-    podium = (
-        (561, 228, 178, 646, 151, 82, 343, 372, 403, 480, "crown-ap.png", "#fff2b9"),
-        (258, 244, 156, 337, 181, 74, 343, 374, 406, 488, "crown-fc.png", "#dce6ef"),
-        (857, 251, 156, 937, 185, 74, 347, 377, 407, 495, "crown-clear.png", "#f2dfeb"),
-    )
-    for rank, (entry, position) in enumerate(zip(podium_entries, podium), 1):
+    if podium and entries and not podium_entries:
+        draw.text((560, 300), "本期暂无可确认的涨分", font=_font(32), fill=MUTED, anchor="mm")
+    for rank, position in enumerate(podium, 1):
         (
             x,
             y,
@@ -193,6 +198,14 @@ def render_progress_leaderboard(
             crown,
             color,
         ) = position
+        draw.text(
+            (x, rank_y), str(rank), font=_font(54, True), fill=color, anchor="mm", stroke_width=1
+        )
+        if rank > len(podium_entries):
+            if podium_entries:
+                draw.text((x, name_y), "空缺", font=_font(26), fill=MUTED, anchor="mm")
+            continue
+        entry = podium_entries[rank - 1]
         _avatar(draw, image, (x, y), diameter, avatars.get(entry.owner), entry.owner)
         _crown(image, crown, cx, cy, crown_size)
         draw.text(
@@ -219,14 +232,6 @@ def render_progress_leaderboard(
             fill=GAIN,
             stroke_width=1,
             anchor="lm",
-        )
-        draw.text(
-            (x, rank_y),
-            str(rank),
-            font=_font(54, True),
-            fill=color,
-            anchor="mm",
-            stroke_width=1,
         )
 
     def label(x, y, text, size, color=INK, anchor="mm", stroke=0):
@@ -281,8 +286,9 @@ def render_progress_leaderboard(
         ):
             label(x, table_y + 22, title, 25)
         y = table_y + 70
+        first_row_rank = (page - 1) * LIMIT + len(podium_entries) + 1
         for i, entry in enumerate(regular):
-            row(entry, y, i, i + 4 if entry.ranked else None)
+            row(entry, y, i, first_row_rank + i if entry.ranked else None)
             y += 42
         if newcomers:
             y += 10
