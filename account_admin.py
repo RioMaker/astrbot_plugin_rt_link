@@ -106,6 +106,98 @@ class AccountAdmin:
             owners.update(history[source])
         return bindings, known, history, owners
 
+    def _project_account(
+        self,
+        owner,
+        name,
+        selected,
+        source_bindings,
+        latest_by_source,
+        cache_by_source,
+        known,
+        history,
+    ):
+        sources = []
+        for source, service in self.router.services.items():
+            binding = source_bindings.get(source)
+            saved = known.get(owner, {}).get(source) or {}
+            identity = binding or saved
+            server = identity.get("server") or (
+                service.default_server if binding else ""
+            )
+            latest = latest_by_source.get(source)
+            cache = cache_by_source.get(source)
+            if not identity and latest:
+                identity = {
+                    "player_id": latest.get("game_player_id"),
+                }
+                server = latest.get("server") or ""
+            cache = cache if isinstance(cache, dict) else {}
+            meta = cache.get("meta")
+            matches = bool(binding and isinstance(meta, dict)) and (
+                str(meta.get("playerId") or "")
+                == str(binding.get("player_id") or "")
+                and str(meta.get("server") or "") == str(server)
+            )
+            current = matches and (
+                cache.get("ratingAlgorithmVersion") == RATING_ALGORITHM_VERSION
+                and cache.get("_cacheSchema") == RATING_CACHE_SCHEMA
+            )
+            summary = cache.get("summary")
+            rating = (
+                summary.get("rating")
+                if current and isinstance(summary, dict)
+                else None
+            )
+            if (
+                isinstance(rating, bool)
+                or not isinstance(rating, (float, int))
+                or not math.isfinite(rating)
+            ):
+                rating = None
+            synced_at = _last_sync_at(latest.get("fetched_at")) if latest else None
+            rating_at = (
+                _last_sync_at(cache.get("profileSyncedAt")) if matches else None
+            )
+            rating_state = "unbound"
+            if binding:
+                if current and cache.get("ratingUnavailable") is True:
+                    rating, rating_state = None, "no_ratable_scores"
+                else:
+                    rating_state = "available" if rating is not None else "needs_sync"
+            sources.append(
+                {
+                    "source": source,
+                    "label": SOURCE_NAMES[source],
+                    "bound": bool(binding),
+                    "ever_bound": bool(
+                        binding or saved or owner in history[source]
+                    ),
+                    "player_id": str(identity.get("player_id") or ""),
+                    "server": str(server),
+                    "binding_origin": saved.get("binding_origin"),
+                    "last_sync_at": synced_at or rating_at,
+                    "rating_at": rating_at if rating is not None else None,
+                    "rating": rating,
+                    "rating_state": rating_state,
+                    "score_count": latest.get("current_count") if latest else None,
+                }
+            )
+        active = next(row for row in sources if row["source"] == selected)
+        dates = [row["last_sync_at"] for row in sources if row["last_sync_at"]]
+        return {
+            "owner_id": owner,
+            "name": name,
+            "is_bot": owner == BOT_OWNER_ID,
+            "current_source": selected,
+            "bound_sources": [row["source"] for row in sources if row["bound"]],
+            "last_sync_at": _last_sync_at(*dates),
+            "rating": active["rating"],
+            "rating_at": active["rating_at"],
+            "rating_state": active["rating_state"],
+            "sources": sources,
+        }
+
     async def account(self, owner, identities=None, nicknames=None):
         identities = identities or await self.identities()
         _, known, history, owners = identities
@@ -119,96 +211,38 @@ class AccountAdmin:
             name = nicknames.get(owner) or owner
         async with self.router._users[owner]:
             selected = await self.router.current_source(owner)
-            sources = []
+            source_bindings = {}
+            latest_by_source = {}
+            cache_by_source = {}
             for source, service in self.router.services.items():
                 binding = await service._binding(owner)
+                source_bindings[source] = binding
                 saved = known.get(owner, {}).get(source) or {}
                 identity = binding or saved
                 server = identity.get("server") or (
                     service.default_server if binding else ""
                 )
-                latest, cache = None, None
                 if service.db is not None:
-                    latest = await asyncio.to_thread(
+                    latest_by_source[source] = await asyncio.to_thread(
                         service.db.get_latest_score_sync,
                         owner,
                         identity.get("player_id") if identity else None,
                         server,
                     )
                     if binding:
-                        cache = await asyncio.to_thread(
+                        cache_by_source[source] = await asyncio.to_thread(
                             service.db.get_rating_cache, owner
                         )
-                if not identity and latest:
-                    identity = {
-                        "player_id": latest.get("game_player_id"),
-                    }
-                    server = latest.get("server") or ""
-                cache = cache if isinstance(cache, dict) else {}
-                meta = cache.get("meta")
-                matches = bool(binding and isinstance(meta, dict)) and (
-                    str(meta.get("playerId") or "")
-                    == str(binding.get("player_id") or "")
-                    and str(meta.get("server") or "") == str(server)
-                )
-                current = matches and (
-                    cache.get("ratingAlgorithmVersion") == RATING_ALGORITHM_VERSION
-                    and cache.get("_cacheSchema") == RATING_CACHE_SCHEMA
-                )
-                summary = cache.get("summary")
-                rating = (
-                    summary.get("rating")
-                    if current and isinstance(summary, dict)
-                    else None
-                )
-                if (
-                    isinstance(rating, bool)
-                    or not isinstance(rating, (float, int))
-                    or not math.isfinite(rating)
-                ):
-                    rating = None
-                synced_at = _last_sync_at(latest.get("fetched_at")) if latest else None
-                rating_at = (
-                    _last_sync_at(cache.get("profileSyncedAt")) if matches else None
-                )
-                rating_state = "unbound"
-                if binding:
-                    if current and cache.get("ratingUnavailable") is True:
-                        rating, rating_state = None, "no_ratable_scores"
-                    else:
-                        rating_state = "available" if rating is not None else "needs_sync"
-                sources.append(
-                    {
-                        "source": source,
-                        "label": SOURCE_NAMES[source],
-                        "bound": bool(binding),
-                        "ever_bound": bool(
-                            binding or saved or owner in history[source]
-                        ),
-                        "player_id": str(identity.get("player_id") or ""),
-                        "server": str(server),
-                        "binding_origin": saved.get("binding_origin"),
-                        "last_sync_at": synced_at or rating_at,
-                        "rating_at": rating_at if rating is not None else None,
-                        "rating": rating,
-                        "rating_state": rating_state,
-                        "score_count": latest.get("current_count") if latest else None,
-                    }
-                )
-            active = next(row for row in sources if row["source"] == selected)
-            dates = [row["last_sync_at"] for row in sources if row["last_sync_at"]]
-            return {
-                "owner_id": owner,
-                "name": name,
-                "is_bot": owner == BOT_OWNER_ID,
-                "current_source": selected,
-                "bound_sources": [row["source"] for row in sources if row["bound"]],
-                "last_sync_at": _last_sync_at(*dates),
-                "rating": active["rating"],
-                "rating_at": active["rating_at"],
-                "rating_state": active["rating_state"],
-                "sources": sources,
-            }
+            return self._project_account(
+                owner,
+                name,
+                selected,
+                source_bindings,
+                latest_by_source,
+                cache_by_source,
+                known,
+                history,
+            )
 
     async def users(self, query, *, details=True):
         search = str(query.get("q", "")).strip().lower()
@@ -226,7 +260,7 @@ class AccountAdmin:
         }:
             raise AdminError("筛选条件无效。")
         identities = await self.identities()
-        bindings, known, _, owners = identities
+        bindings, known, history, owners = identities
         owners.discard(BOT_OWNER_ID)
         nicknames = await self.nicknames(owners, known)
         active = {
@@ -264,9 +298,50 @@ class AccountAdmin:
         page = min(page, max(1, math.ceil(len(filtered) / size)))
         page_owners = filtered[(page - 1) * size : page * size]
         if details:
-            rows = [
-                await self.account(owner, identities, nicknames) for owner in page_owners
-            ]
+            selections = await self.router.selection_store.load()
+            latest_map = {key: {} for key in self.router.services}
+            cache_map = {key: {} for key in self.router.services}
+            for key, service in self.router.services.items():
+                if service.db is None or not page_owners:
+                    continue
+                specs = []
+                bound_owners = []
+                for owner in page_owners:
+                    binding = bindings[key].get(owner)
+                    saved = known.get(owner, {}).get(key) or {}
+                    identity = binding or saved
+                    server = identity.get("server") or (
+                        service.default_server if binding else ""
+                    )
+                    specs.append(
+                        (owner, identity.get("player_id") if identity else None, server)
+                    )
+                    if binding:
+                        bound_owners.append(owner)
+                latest_map[key] = await asyncio.to_thread(
+                    service.db.get_latest_score_syncs, specs
+                )
+                if bound_owners:
+                    cache_map[key] = await asyncio.to_thread(
+                        service.db.get_rating_caches, bound_owners
+                    )
+            rows = []
+            for owner in page_owners:
+                selected = selections.get(owner, "kinoko")
+                if selected not in self.router.services:
+                    selected = "kinoko"
+                rows.append(
+                    self._project_account(
+                        owner,
+                        nicknames.get(owner) or owner,
+                        selected,
+                        {key: bindings[key].get(owner) for key in self.router.services},
+                        {key: latest_map[key].get(owner) for key in self.router.services},
+                        {key: cache_map[key].get(owner) for key in self.router.services},
+                        known,
+                        history,
+                    )
+                )
         else:
             rows = [
                 {"owner_id": owner, "name": nicknames.get(owner) or owner}
@@ -403,6 +478,7 @@ class AdminAPI:
         self.accounts = AccountAdmin(plugin.service, QQFriendNicknames(plugin.context))
         self.handlers = []
         self.closed = False
+        self._settings_lock = asyncio.Lock()
 
     def register(self):
         for endpoint, handler, method in (
@@ -426,8 +502,10 @@ class AdminAPI:
             section = endpoint.partition("/")[0]
             wrapped = self.guard(
                 handler,
-                administrator=section in {"queries", "medals", "rating-history"},
+                administrator=True,
                 query_keys={
+                    "users": {"q", "source", "status", "page", "page_size"},
+                    "account": {"owner_id"},
                     "queries/history": {"id"},
                     "medals/users": {"id", "q", "page"},
                     "medals/animation": {"number"},
@@ -484,10 +562,14 @@ class AdminAPI:
                 )
             except (AdminError, QueryError) as error:
                 return self.web.error_response(str(error), status_code=error.status)
-            except Exception:  # noqa: BLE001 -- HTTP boundary must not echo credentials
+            except Exception as error:  # noqa: BLE001 -- HTTP boundary must not echo credentials
                 from astrbot.api import logger
 
-                logger.error("rt_link 账号管理操作失败：%s", handler.__name__)
+                logger.error(
+                    "rt_link 账号管理操作失败：%s（%s）",
+                    handler.__name__,
+                    type(error).__name__,
+                )
                 return self.web.error_response(
                     "操作失败，请检查服务状态后重试。", status_code=500
                 )
@@ -672,35 +754,36 @@ class AdminAPI:
                     raise AdminError(str(error)) from error
         elif data.keys() == {key}:
             limit = data[key]
-            if type(limit) is not int or limit < 0:
-                raise AdminError("AI 每条消息的查询次数须为非负整数。")
+            if type(limit) is not int or not 0 <= limit <= 100:
+                raise AdminError("AI 每条消息的查询次数须为 0 到 100 的整数。")
         else:
             raise AdminError("配置字段不完整或无效。")
         config = self.plugin.cfg
         save_config = getattr(config, "save_config", None)
         if not callable(save_config):
             raise AdminError("插件配置当前无法保存。", 503)
-        missing = object()
-        previous = {field: config.get(field, missing) for field in data}
-        for field, value in data.items():
-            config[field] = value
-        try:
-            save_config()
-        except Exception:
-            for field, value in previous.items():
-                if value is missing:
-                    config.pop(field, None)
-                else:
-                    config[field] = value
-            raise
-        if update_schedule:
-            # Apply a saved change even if the browser leaves while a sync drains.
-            await asyncio.shield(self.plugin.apply_auto_sync_config())
-        elif update_leaderboard:
-            await asyncio.shield(self.plugin.leaderboards.apply_config(config))
-        if update_schedule or update_leaderboard:
-            return {field: config[field] for field in data}
-        return data
+        async with self._settings_lock:
+            missing = object()
+            previous = {field: config.get(field, missing) for field in data}
+            for field, value in data.items():
+                config[field] = value
+            try:
+                await asyncio.to_thread(save_config)
+            except Exception:
+                for field, value in previous.items():
+                    if value is missing:
+                        config.pop(field, None)
+                    else:
+                        config[field] = value
+                raise
+            if update_schedule:
+                # Apply a saved change even if the browser leaves while a sync drains.
+                await asyncio.shield(self.plugin.apply_auto_sync_config())
+            elif update_leaderboard:
+                await asyncio.shield(self.plugin.leaderboards.apply_config(config))
+            if update_schedule or update_leaderboard:
+                return {field: config[field] for field in data}
+            return data
 
     async def queries(self):
         items = await asyncio.to_thread(self.plugin.query_registry.list)
@@ -729,7 +812,7 @@ class AdminAPI:
 
     async def _json_body(self, *, max_size=4096):
         request = self.web.request
-        if (request.content_type or "").split(";", 1)[0].strip() != "application/json":
+        if (request.content_type or "").split(";", 1)[0].strip().lower() != "application/json":
             raise AdminError("请使用 JSON 请求。", 415)
         raw = await request.body()
         if len(raw) > max_size:

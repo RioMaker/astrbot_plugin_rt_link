@@ -31,9 +31,8 @@ def now_iso() -> str:
 
 def load_charts(path) -> dict:
     """加载谱面数据（支持 .gz 与纯 .json），返回 {(song_no, level): chart}。"""
-    raw = Path(path).read_bytes()
-    if str(path).endswith(".gz"):
-        raw = gzip.decompress(raw)
+    raw_bytes = Path(path).read_bytes()
+    raw = gzip.decompress(raw_bytes) if str(path).endswith(".gz") else raw_bytes
     data = json.loads(raw.decode("utf-8"))
     charts = {}
     for chart in data:
@@ -44,17 +43,22 @@ def load_charts(path) -> dict:
     # stale supplement against a different TJA/model generation.
     branch_path = Path(path).with_name("branch_profiles.v1.json.gz")
     if branch_path.is_file():
+        manifest_path = branch_path.with_name("branch_profiles.manifest.json")
+        if not manifest_path.is_file():
+            raise ValueError("分支画像清单文件缺失")
         branch_raw = branch_path.read_bytes()
-        manifest = json.loads(branch_path.with_name("branch_profiles.manifest.json").read_bytes())
+        manifest = json.loads(manifest_path.read_bytes())
         branches = json.loads(gzip.decompress(branch_raw))
-        catalog_hash = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        catalog_hash = hashlib.sha256(raw_bytes).hexdigest()
         if (branches.get("schemaVersion") != 1
                 or manifest.get("sha256") != hashlib.sha256(branch_raw).hexdigest()
                 or manifest.get("chartsSha256") != catalog_hash
                 or branches.get("chartsSha256") != catalog_hash):
             raise ValueError("分支画像与谱面库版本不匹配")
         for item in branches["charts"]:
-            chart = charts[item["id"], item["level"]]
+            chart = charts.get((item["id"], item["level"]))
+            if chart is None:
+                raise ValueError("分支画像引用了不存在的谱面")
             chart["branchProfiles"] = item["profiles"]
             chart["branchAmbiguities"] = item["ambiguous"]
     return charts
@@ -171,6 +175,7 @@ CREATE TABLE IF NOT EXISTS scores (
 );
 CREATE INDEX IF NOT EXISTS idx_scores_lookup ON scores(player_id, song_no, level);
 CREATE INDEX IF NOT EXISTS idx_scores_player ON scores(player_id);
+CREATE INDEX IF NOT EXISTS idx_scores_player_source ON scores(player_id, source);
 
 CREATE TABLE IF NOT EXISTS score_syncs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -185,6 +190,8 @@ CREATE TABLE IF NOT EXISTS score_syncs (
 );
 CREATE INDEX IF NOT EXISTS idx_score_syncs_owner_time
 ON score_syncs(owner_id, fetched_at, id);
+CREATE INDEX IF NOT EXISTS idx_score_syncs_owner_id
+ON score_syncs(owner_id, id);
 
 CREATE TABLE IF NOT EXISTS score_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -299,10 +306,12 @@ class ScoreDatabase:
         self.db_path = str(db_path)
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+        self._approved_aliases_cache = None
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
         with self._lock, self._conn:
             self._conn.executescript(_SCHEMA)
             self._ensure_score_columns()
@@ -392,98 +401,160 @@ class ScoreDatabase:
         fetched_at = fetched_at or now_iso()
         player_id = str(player_id)
         current = {}
+        prepared = []
+        state_fields = (
+            "good_cnt", "ok_cnt", "ng_cnt", "pound_cnt", "combo_cnt",
+            "stage_cnt", "clear_cnt", "full_combo_cnt", "dondaful_cnt",
+            "high_score", "best_score_rank", "highscore_datetime", "update_datetime",
+        )
         for row in rows:
+            raw_json = json.dumps(
+                row.get("raw") or {},
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            state = {key: row.get(key) for key in state_fields}
+            state["raw"] = raw_json
+            legacy_hash = hashlib.sha256(
+                json.dumps(
+                    state, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                ).encode("utf-8")
+            ).hexdigest()
+            # 旧哈希只包含成绩内容。将游戏身份纳入哈希，避免换绑后相同成绩被旧账号吞掉。
+            identity_key = json.dumps(
+                (game_player_id, server, legacy_hash), separators=(",", ":")
+            )
+            state_hash = hashlib.sha256(identity_key.encode("utf-8")).hexdigest()
+            prepared.append((row, raw_json, legacy_hash, state_hash))
+
             key = (row["id"], row["level"])
             rank_key = (
-                int(row.get("high_score") or 0), int(row.get("best_score_rank") or 0),
+                int(row.get("high_score") or 0),
+                int(row.get("best_score_rank") or 0),
                 str(row.get("update_datetime") or row.get("highscore_datetime") or ""),
             )
             previous = current.get(key)
             if previous is None or rank_key > previous[0]:
-                current[key] = (rank_key, row)
-        current_rows = [item[1] for item in current.values()]
+                current[key] = (rank_key, row, raw_json)
+        current_items = [(item[1], item[2]) for item in current.values()]
 
         with self._lock, self._conn:
             sync_cur = self._conn.execute(
                 "INSERT INTO score_syncs "
                 "(owner_id, game_player_id, server, source, fetched_at, received_count, current_count) "
                 "VALUES (?,?,?,?,?,?,?)",
-                (player_id, game_player_id, server, source, fetched_at, len(rows), len(current_rows)),
+                (
+                    player_id,
+                    game_player_id,
+                    server,
+                    source,
+                    fetched_at,
+                    len(rows),
+                    len(current_items),
+                ),
             )
             sync_id = int(sync_cur.lastrowid)
-            changed_count = 0
-            for r in rows:
-                raw_json = json.dumps(r.get("raw") or {}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-                state = {
-                    key: r.get(key) for key in (
-                        "good_cnt", "ok_cnt", "ng_cnt", "pound_cnt", "combo_cnt",
-                        "stage_cnt", "clear_cnt", "full_combo_cnt", "dondaful_cnt",
-                        "high_score", "best_score_rank", "highscore_datetime", "update_datetime",
-                    )
-                }
-                state["raw"] = raw_json
-                legacy_hash = hashlib.sha256(
-                    json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-                ).hexdigest()
-                # 旧哈希只包含成绩内容。将游戏身份纳入哈希，避免换绑后相同成绩被旧账号吞掉。
-                identity_key = json.dumps((game_player_id, server, legacy_hash), separators=(",", ":"))
-                state_hash = hashlib.sha256(identity_key.encode("utf-8")).hexdigest()
-                history_cur = self._conn.execute(
-                    """
-                    INSERT INTO score_history
-                    (sync_id, owner_id, game_player_id, server, song_no, level, source,
-                     good_cnt, ok_cnt, ng_cnt, pound_cnt, combo_cnt, stage_cnt, clear_cnt,
-                     full_combo_cnt, dondaful_cnt, high_score, best_score_rank,
-                     highscore_datetime, update_datetime, raw_json, state_hash, fetched_at)
-                    SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM score_history
-                        WHERE owner_id=? AND source=? AND song_no=? AND level=? AND state_hash=?
-                        AND game_player_id IS ? AND server IS ?
-                    )
-                    ON CONFLICT(owner_id, source, song_no, level, state_hash) DO NOTHING
-                    """,
+
+            existing_hashes = set()
+            existing_legacy = set()
+            for h_song, h_level, h_hash, h_gpid, h_srv in self._conn.execute(
+                "SELECT song_no, level, state_hash, game_player_id, server "
+                "FROM score_history WHERE owner_id=? AND source=?",
+                (player_id, source),
+            ):
+                existing_hashes.add((h_song, h_level, h_hash))
+                existing_legacy.add((h_song, h_level, h_hash, h_gpid, h_srv))
+
+            history_batch = []
+            for r, raw_json, legacy_hash, state_hash in prepared:
+                song_no, level = r["id"], r["level"]
+                hash_key = (song_no, level, state_hash)
+                legacy_key = (song_no, level, legacy_hash, game_player_id, server)
+                if hash_key in existing_hashes or legacy_key in existing_legacy:
+                    continue
+                existing_hashes.add(hash_key)
+                history_batch.append(
                     (
-                        sync_id, player_id, game_player_id, server, r["id"], r["level"], source,
+                        sync_id, player_id, game_player_id, server, song_no, level, source,
                         r.get("good_cnt"), r.get("ok_cnt"), r.get("ng_cnt"), r.get("pound_cnt"),
                         r.get("combo_cnt"), r.get("stage_cnt"), r.get("clear_cnt"),
                         r.get("full_combo_cnt"), r.get("dondaful_cnt"), r.get("high_score"),
                         r.get("best_score_rank"), r.get("highscore_datetime"),
                         r.get("update_datetime"), raw_json, state_hash, fetched_at,
-                        player_id, source, r["id"], r["level"], legacy_hash, game_player_id, server,
-                    ),
-                )
-                changed_count += history_cur.rowcount
-
-            self._conn.execute("DELETE FROM scores WHERE player_id=? AND source=?", (player_id, source))
-            self._conn.executemany(
-                """
-                INSERT INTO scores
-                (player_id, song_no, level, source, good_cnt, ok_cnt, ng_cnt, dondaful_cnt,
-                 pound_cnt, combo_cnt, stage_cnt, clear_cnt, full_combo_cnt, game_player_id,
-                 server, high_score, best_score_rank, highscore_datetime, update_datetime,
-                 raw_json, fetched_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                [
-                    (
-                        player_id, r["id"], r["level"], source,
-                        r.get("good_cnt"), r.get("ok_cnt"), r.get("ng_cnt"), r.get("dondaful_cnt"),
-                        r.get("pound_cnt"), r.get("combo_cnt"), r.get("stage_cnt"),
-                        r.get("clear_cnt"), r.get("full_combo_cnt"), game_player_id, server,
-                        r.get("high_score"), r.get("best_score_rank"),
-                        r.get("highscore_datetime"), r.get("update_datetime"),
-                        json.dumps(r.get("raw") or {}, ensure_ascii=False), fetched_at,
                     )
-                    for r in current_rows
-                ],
-            )
+                )
+            if history_batch:
+                self._conn.executemany(
+                    """
+                    INSERT OR IGNORE INTO score_history
+                    (sync_id, owner_id, game_player_id, server, song_no, level, source,
+                     good_cnt, ok_cnt, ng_cnt, pound_cnt, combo_cnt, stage_cnt, clear_cnt,
+                     full_combo_cnt, dondaful_cnt, high_score, best_score_rank,
+                     highscore_datetime, update_datetime, raw_json, state_hash, fetched_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    history_batch,
+                )
+            changed_count = len(history_batch)
+
+            skip_scores_rewrite = False
+            if changed_count == 0:
+                existing_scores = self._conn.execute(
+                    "SELECT song_no, level, game_player_id, server, high_score, "
+                    "best_score_rank, raw_json FROM scores WHERE player_id=? AND source=?",
+                    (player_id, source),
+                ).fetchall()
+                if len(existing_scores) == len(current_items):
+                    expected_set = {
+                        (
+                            r["id"],
+                            r["level"],
+                            game_player_id,
+                            server,
+                            r.get("high_score"),
+                            r.get("best_score_rank"),
+                            raw_json,
+                        )
+                        for r, raw_json in current_items
+                    }
+                    actual_set = {tuple(row) for row in existing_scores}
+                    skip_scores_rewrite = actual_set == expected_set
+
+            if not skip_scores_rewrite:
+                self._conn.execute(
+                    "DELETE FROM scores WHERE player_id=? AND source=?",
+                    (player_id, source),
+                )
+                if current_items:
+                    self._conn.executemany(
+                        """
+                        INSERT INTO scores
+                        (player_id, song_no, level, source, good_cnt, ok_cnt, ng_cnt, dondaful_cnt,
+                         pound_cnt, combo_cnt, stage_cnt, clear_cnt, full_combo_cnt, game_player_id,
+                         server, high_score, best_score_rank, highscore_datetime, update_datetime,
+                         raw_json, fetched_at)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        """,
+                        [
+                            (
+                                player_id, r["id"], r["level"], source,
+                                r.get("good_cnt"), r.get("ok_cnt"), r.get("ng_cnt"),
+                                r.get("dondaful_cnt"), r.get("pound_cnt"), r.get("combo_cnt"),
+                                r.get("stage_cnt"), r.get("clear_cnt"), r.get("full_combo_cnt"),
+                                game_player_id, server, r.get("high_score"),
+                                r.get("best_score_rank"), r.get("highscore_datetime"),
+                                r.get("update_datetime"), raw_json, fetched_at,
+                            )
+                            for r, raw_json in current_items
+                        ],
+                    )
             self._conn.execute(
                 "UPDATE score_syncs SET changed_count=? WHERE id=?", (changed_count, sync_id)
             )
             for key, value in (sync_metadata or {}).items():
                 self._write_kv(key, value, fetched_at)
-            return len(current_rows)
+            return len(current_items)
 
     def get_scores(self, player_id: str, source: str | None = None) -> list:
         with self._lock:
@@ -526,12 +597,14 @@ class ScoreDatabase:
 
     def reset_current_player(self, player_id: str) -> None:
         """重新绑定时清除当前态与缓存，保留带游戏账号标识的历史记录。"""
+        pid = str(player_id)
         with self._lock, self._conn:
-            self._conn.execute("DELETE FROM scores WHERE player_id=?", (str(player_id),))
-            self._conn.execute("DELETE FROM rating_cache WHERE player_id=?", (str(player_id),))
-            self._conn.execute("DELETE FROM sync_state WHERE player_id=?", (str(player_id),))
+            self._conn.execute("DELETE FROM scores WHERE player_id=?", (pid,))
+            self._conn.execute("DELETE FROM rating_cache WHERE player_id=?", (pid,))
+            self._conn.execute("DELETE FROM sync_state WHERE player_id=?", (pid,))
             self._conn.execute(
-                "DELETE FROM kv WHERE key=?", (f"score_storage_schema:{player_id}",)
+                "DELETE FROM kv WHERE key IN (?, ?)",
+                (f"score_storage_schema:{pid}", f"source_payload:{pid}"),
             )
 
     def get_score_syncs(self, player_id: str, limit: int = 20) -> list:
@@ -563,6 +636,29 @@ class ScoreDatabase:
         with self._lock:
             row = self._conn.execute(sql + " ORDER BY id DESC LIMIT 1", args).fetchone()
         return dict(row) if row else None
+
+    def get_latest_score_syncs(self, specs: list[tuple[str, str | None, str]]) -> dict[str, dict]:
+        """批量读取多个所有者的最新同步批次，减少管理列表 N+1 锁竞争。"""
+        if not specs:
+            return {}
+        result = {}
+        with self._lock:
+            for owner, player_id, server in specs:
+                owner_str = str(owner)
+                if player_id is not None:
+                    row = self._conn.execute(
+                        "SELECT * FROM score_syncs WHERE owner_id=? AND game_player_id=? AND server=? "
+                        "ORDER BY id DESC LIMIT 1",
+                        (owner_str, str(player_id), str(server)),
+                    ).fetchone()
+                else:
+                    row = self._conn.execute(
+                        "SELECT * FROM score_syncs WHERE owner_id=? ORDER BY id DESC LIMIT 1",
+                        (owner_str,),
+                    ).fetchone()
+                if row:
+                    result[owner_str] = dict(row)
+        return result
 
     def list_latest_score_sync_identities(self) -> dict[str, dict[str, str]]:
         """读取每个所有者最后一批同步中留存的游戏身份。"""
@@ -603,6 +699,27 @@ class ScoreDatabase:
             return value if isinstance(value, dict) else None
         except (ValueError, TypeError):
             return None
+
+    def get_rating_caches(self, player_ids: list[str]) -> dict[str, dict]:
+        """批量读取多个玩家的聚合缓存。"""
+        ids = [str(pid) for pid in player_ids if pid]
+        if not ids:
+            return {}
+        placeholders = ",".join("?" for _ in ids)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT player_id, payload_json FROM rating_cache WHERE player_id IN ({placeholders})",
+                ids,
+            ).fetchall()
+        result = {}
+        for row in rows:
+            try:
+                value = json.loads(row["payload_json"])
+                if isinstance(value, dict):
+                    result[str(row["player_id"])] = value
+            except (ValueError, TypeError):
+                continue
+        return result
 
     # -- 每次同步的综合 Rating ----------------------------------------------
     def save_rating_sync(self, owner_id, source, cache, version, *, profile_baseline=None) -> None:
@@ -652,6 +769,7 @@ class ScoreDatabase:
         return [dict(row) for row in rows]
 
     def get_rating_sync_history(self, owner_id, player_id, server, *, before=None, limit=30) -> dict:
+        limit = max(int(limit), 1)
         sql = """
             SELECT id, captured_at, rating, delta, legacy FROM rating_sync_history
             WHERE owner_id=? AND game_player_id=? AND server=?
@@ -681,7 +799,7 @@ class ScoreDatabase:
     ) -> int:
         """追加一份不可变分析快照，供后续生成玩家成长曲线。"""
         meta = payload.get("meta") or {}
-        with self._lock:
+        with self._lock, self._conn:
             cur = self._conn.execute(
                 "INSERT INTO rating_snapshots "
                 "(owner_id, game_player_id, server, captured_at, trigger, payload_json) "
@@ -695,7 +813,6 @@ class ScoreDatabase:
                     json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
                 ),
             )
-            self._conn.commit()
             return int(cur.lastrowid)
 
     def get_rating_snapshots(
@@ -841,7 +958,7 @@ class ScoreDatabase:
     def add_alias_request(self, song_no: int, alias: str, song_title: str, song_title_ja: str | None, created_by: str) -> int | None:
         """插入待审批别名；别名已存在（pending/approved，大小写不敏感）时返回 None。"""
         alias = (alias or "").strip()
-        with self._lock:
+        with self._lock, self._conn:
             exists = self._conn.execute(
                 "SELECT id FROM song_aliases WHERE alias=? COLLATE NOCASE", (alias,)
             ).fetchone()
@@ -854,7 +971,6 @@ class ScoreDatabase:
                     "VALUES (?,?,?,?,?, 'pending', ?)",
                     (song_no, alias, song_title, song_title_ja, created_by, now_iso()),
                 )
-                self._conn.commit()
                 return cur.lastrowid
             except sqlite3.IntegrityError:
                 return None
@@ -869,27 +985,43 @@ class ScoreDatabase:
     def approve_aliases(self, ids: list[int]) -> list[int]:
         """批量通过审批，返回实际通过的 id 列表。"""
         approved = []
-        with self._lock:
+        with self._lock, self._conn:
+            reviewed_at = now_iso()
             for i in ids:
                 cur = self._conn.execute(
                     "UPDATE song_aliases SET status='approved', reviewed_at=? "
                     "WHERE id=? AND status='pending'",
-                    (now_iso(), i),
+                    (reviewed_at, i),
                 )
                 if cur.rowcount:
                     approved.append(i)
-            self._conn.commit()
+            if approved:
+                self._approved_aliases_cache = None
         return approved
 
     def get_approved_aliases(self) -> dict:
         """返回 {alias_lower: song_no}，用于查询时别名解析。"""
         with self._lock:
+            if self._approved_aliases_cache is not None:
+                return dict(self._approved_aliases_cache)
             cur = self._conn.execute(
                 "SELECT alias, song_no FROM song_aliases WHERE status='approved'"
             )
-            return {r["alias"].strip().lower(): r["song_no"] for r in cur.fetchall()}
+            self._approved_aliases_cache = {
+                r["alias"].strip().lower(): r["song_no"] for r in cur.fetchall()
+            }
+            return dict(self._approved_aliases_cache)
 
     # -- 空间计量 ----------------------------------------------------------
+    def db_file_bytes(self) -> int:
+        """返回数据库主文件及 WAL/SHM 附属文件的实际磁盘占用字节数。"""
+        total = 0
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                total += os.path.getsize(self.db_path + suffix)
+            except OSError:
+                continue
+        return total
     def storage_stats(self) -> dict:
         with self._lock:
             page_size = self._conn.execute("PRAGMA page_size").fetchone()[0]
@@ -922,7 +1054,7 @@ class ScoreDatabase:
                     "SELECT player_id, COUNT(*) AS n FROM scores GROUP BY player_id"
                 ).fetchall()
             }
-        db_bytes = os.path.getsize(self.db_path) if os.path.exists(self.db_path) else 0
+        db_bytes = self.db_file_bytes()
         return {
             "db_bytes": db_bytes,
             "page_size": page_size,
@@ -944,9 +1076,10 @@ class ScoreDatabase:
         }
 
     def vacuum(self) -> dict:
-        """回收空页，返回回收前后文件大小。"""
-        before = os.path.getsize(self.db_path) if os.path.exists(self.db_path) else 0
+        """回收空页并截断 WAL，返回回收前后文件大小。"""
+        before = self.db_file_bytes()
         with self._lock:
             self._conn.execute("VACUUM")
-        after = os.path.getsize(self.db_path) if os.path.exists(self.db_path) else 0
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        after = self.db_file_bytes()
         return {"before_bytes": before, "after_bytes": after}

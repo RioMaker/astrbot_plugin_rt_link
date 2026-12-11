@@ -367,8 +367,8 @@ async function main() {
     assert(!(await page.locator("#notice").innerText()).includes("c".repeat(48)));
     assert.equal(await sakura.locator("input[type=password]").inputValue(), "");
     assert.equal(await sakura.getByRole("button", { name: "验证并保存" }).isEnabled(), true);
-    page.once("dialog", (dialog) => dialog.accept());
     await kinoko.getByRole("button", { name: "解绑", exact: true }).click();
+    await page.locator("#confirm-dialog").getByRole("button", { name: "确认解绑", exact: true }).click();
     await page.waitForFunction(() => document.querySelector("#bot-account .account-summary strong").textContent === "当前来源未绑定");
     assert.equal(await sakura.getByRole("button", { name: "同步成绩" }).count(), 1);
     const [playerAction, ...botActions] = await page.evaluate(() => window.audit);

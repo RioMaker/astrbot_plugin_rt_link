@@ -71,8 +71,11 @@ def roll_route_text(item: dict, compact: bool = False) -> str:
     text = f"连打：补 {need} 打 → 黄条共约 {total} 打"
     if current and not compact:
         text += f"（现有约 {current} 打）"
-    text += f" ÷ {seconds:.2f} 秒 = 秒速约 {float(speed):.2f} 打/秒"
-    if speed and float(speed) > HIGH_SPEED_HINT:
+    if speed is not None:
+        text += f" ÷ {seconds:.2f} 秒 = 秒速约 {float(speed):.2f} 打/秒"
+    elif seconds > 0:
+        text += f" ÷ {seconds:.2f} 秒 = 秒速约 {total / seconds:.2f} 打/秒"
+    if speed is not None and float(speed) > HIGH_SPEED_HINT:
         reference = item.get("rollKiwamiSpeed")
         if reference:
             text += f"（该谱拿「极」约需 {float(reference):.2f} 打/秒，这个要求偏高）"

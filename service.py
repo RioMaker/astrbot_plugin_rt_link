@@ -10,12 +10,16 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import sqlite3
+import tempfile
 import time
 import unicodedata
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import ClassVar
+from weakref import WeakKeyDictionary
 
 # 包加载（AstrBot）时用相对导入；本地直接运行 service.py 时回退到绝对导入。
 if __package__:
@@ -38,7 +42,7 @@ if __package__:
                                archive_configuration_resources, CONFIGURATION_ALGORITHM)
     from .report_image import render_report_image
     from .weakness_image import render_weakness_image
-    from .storage import ScoreDatabase, load_charts
+    from .storage import ScoreDatabase
 else:
     import ai_coach
     import query_gateway
@@ -59,7 +63,7 @@ else:
                               archive_configuration_resources, CONFIGURATION_ALGORITHM)
     from report_image import render_report_image
     from weakness_image import render_weakness_image
-    from storage import ScoreDatabase, load_charts
+    from storage import ScoreDatabase
 
 DIFFICULTY_NAMES = {
     1: "梅（简单）",
@@ -182,23 +186,36 @@ class JsonFileBindingsStore(BindingsStore):
     def __init__(self, path: str):
         self.path = path
 
-    async def load(self) -> dict:
-        if not os.path.exists(self.path):
-            return {}
+    def _load_sync(self) -> dict:
         try:
             with open(self.path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            return data if isinstance(data, dict) else {}
-        except Exception:
+        except FileNotFoundError:
             return {}
+        if not isinstance(data, dict):
+            raise ValueError("绑定存储文件格式无效。")
+        return data
 
-    async def save(self, data: dict) -> None:
+    def _save_sync(self, data: dict) -> None:
         d = os.path.dirname(os.path.abspath(self.path))
         os.makedirs(d, exist_ok=True)
-        tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.path)
+        fd, tmp = tempfile.mkstemp(dir=d, prefix=".bindings-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.path)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    async def load(self) -> dict:
+        return await asyncio.to_thread(self._load_sync)
+
+    async def save(self, data: dict) -> None:
+        await asyncio.to_thread(self._save_sync, data)
 
 
 class _NullLogger:
@@ -391,11 +408,16 @@ class ScoreService:
         chart_installer=None,
         provider="kinoko",
         alias_db=None,
+        configuration_catalog=None,
     ):
         self.store = store
         self._client_factory = client_factory
         self.charts = charts or {}
-        self.configuration_catalog = load_configuration_catalog(self.charts)
+        self.configuration_catalog = (
+            configuration_catalog
+            if configuration_catalog is not None
+            else load_configuration_catalog(self.charts)
+        )
         self.db = score_db
         self.medals = None  # 由多来源路由注入，共用一套用户勋章。
         self.alias_db = alias_db if alias_db is not None else score_db
@@ -407,6 +429,9 @@ class ScoreService:
         # 曲名别名索引（国服名 / 日文名 / 罗马字 / 常用别名）：段位查询与成绩检索共用。
         self.aliases = aliases or song_alias_mod.empty_aliases()
         self._builtin_alias_map = None
+        self._song_index_cache = None
+        self._song_index_key = None
+        self._render_semaphores: WeakKeyDictionary = WeakKeyDictionary()
         self.default_server = default_server
         self.sync_ttl = sync_ttl
         self.quota_mb = quota_mb
@@ -416,13 +441,41 @@ class ScoreService:
         self.chart_library = chart_library
         self.chart_installer = chart_installer
 
+    def _render_semaphore(self) -> asyncio.Semaphore:
+        loop = asyncio.get_running_loop()
+        sem = self._render_semaphores.get(loop)
+        if sem is None:
+            sem = asyncio.Semaphore(2)
+            self._render_semaphores[loop] = sem
+        return sem
+
+    def _resolve_output_dir(self) -> str:
+        out_dir = self.report_dir
+        if not out_dir and self.db is not None:
+            out_dir = os.path.dirname(os.path.abspath(self.db.db_path))
+        if not out_dir:
+            out_dir = os.path.dirname(os.path.abspath(__file__))
+        return out_dir
+
+    @staticmethod
+    def _is_nonempty_file(path: str) -> bool:
+        try:
+            return os.path.isfile(path) and os.path.getsize(path) > 0
+        except OSError:
+            return False
+
+    @staticmethod
+    def _safe_filename_token(qq) -> str:
+        token = re.sub(r"[^A-Za-z0-9_-]", "_", str(qq or "user"))
+        return token[:64] or "user"
+
     def _client(self, apikey: str) -> KinokoClient:
         return self._client_factory(apikey)
 
     # ------------------------------------------------------------------
     # 绑定管理（沿用原逻辑）
     # ------------------------------------------------------------------
-    async def bind(self, qq, apikey, player_id, server="") -> tuple[bool, str]:
+    async def verify_kinoko_bind(self, qq, apikey, player_id, server=""):
         if not qq:
             return False, "无法获取你的 QQ 号。"
         if not apikey.startswith("tk_"):
@@ -443,7 +496,9 @@ class ScoreService:
             return False, f"绑定失败：{error}"
         except (AttributeError, TypeError, ValueError):
             return False, "绑定失败：返回的成绩格式无效。"
+        return True, (apikey, player_id, server)
 
+    async def commit_kinoko_bind(self, qq, apikey, player_id, server) -> tuple[bool, str]:
         bindings = await self.store.load()
         bindings[qq] = {"apikey": apikey, "player_id": player_id, "server": server}
         await self.store.save(bindings)
@@ -454,23 +509,38 @@ class ScoreService:
             "请发送 /rtlink 自动同步，或发送 /rtlink update 手动强制同步全部成绩。"
         )
 
-    async def bind_sakura(self, qq, token) -> tuple[bool, str]:
+    async def bind(self, qq, apikey, player_id, server="") -> tuple[bool, str]:
+        ok, verified = await self.verify_kinoko_bind(qq, apikey, player_id, server)
+        if not ok:
+            return False, verified
+        return await self.commit_kinoko_bind(qq, *verified)
+
+    async def verify_sakura_bind(self, qq, token):
         if not qq:
             return False, "无法获取你的 QQ 号。"
         try:
             payload = await asyncio.to_thread(self._client(token).fetch)
             normalized = normalize_sakura(payload)
         except KinokoAPIError as error:
-            return False, f"绑定失败：{error}"
+            detail = str(error).replace(token, "[redacted]")
+            return False, f"绑定失败：{detail}"
         played = normalized["data"]["playedRecords"]
-        binding = {"apikey": token, "player_id": played["userid"], "server": played["server"]}
+        return True, {"apikey": token, "player_id": played["userid"], "server": played["server"]}
+
+    async def commit_sakura_bind(self, qq, binding) -> tuple[bool, str]:
         bindings = await self.store.load()
         previous = bindings.get(qq)
         bindings[qq] = binding
         await self.store.save(bindings)
         if self.db is not None and previous != binding:
             await asyncio.to_thread(self.db.reset_current_player, qq)
-        return True, f"Sakura 绑定成功：玩家 {played['userid']}。发送 /rtlink 同步成绩。"
+        return True, f"Sakura 绑定成功：玩家 {binding['player_id']}。发送 /rtlink 同步成绩。"
+
+    async def bind_sakura(self, qq, token) -> tuple[bool, str]:
+        ok, verified = await self.verify_sakura_bind(qq, token)
+        if not ok:
+            return False, verified
+        return await self.commit_sakura_bind(qq, verified)
 
     async def unbind(self, qq) -> tuple[bool, str]:
         bindings = await self.store.load()
@@ -540,7 +610,8 @@ class ScoreService:
                     return False, "Sakura 数据服务器发生变化，请重新绑定。", None
                 fetched = {"sakura": payload}
             except KinokoAPIError as error:
-                return False, f"查询失败：{error}", None
+                detail = str(error).replace(apikey, "[redacted]")
+                return False, f"查询失败：{detail}", None
         else:
             results = await asyncio.gather(
                 asyncio.to_thread(client.kinoko, player_id, server),
@@ -551,7 +622,17 @@ class ScoreService:
 
         if await self._binding(qq) != b:
             return False, "绑定在同步期间发生变化，请重新发送 /rtlink。", None
-        errors, stored, previous_scores = {}, {}, {}
+        errors, stored, previous_scores, normalized_by_source = {}, {}, {}, {}
+
+        def _row_high_score(row):
+            try:
+                raw = json.loads(row["raw_json"])
+                if isinstance(raw, dict):
+                    return raw.get("high_score")
+            except (ValueError, TypeError):
+                pass
+            return row.get("high_score")
+
         for source_name, payload in fetched.items():
             if isinstance(payload, BaseException):
                 errors[source_name] = str(payload).replace(apikey, "[redacted]")
@@ -563,15 +644,25 @@ class ScoreService:
                     else []
                 )
                 previous_scores[source_name] = [
-                    {**row, "high_score": json.loads(row["raw_json"]).get("high_score")}
+                    {**row, "high_score": _row_high_score(row)}
                     for row in previous
                     if str(row.get("game_player_id") or "") == player_id
                     and str(row.get("server") or "") == server
                 ]
+                normalized = await asyncio.to_thread(
+                    rating_mod.normalize_scores, payload, False
+                )
                 await asyncio.to_thread(
-                    self._store_payload, qq, source_name, payload, player_id, server
+                    self._store_payload,
+                    qq,
+                    source_name,
+                    payload,
+                    player_id,
+                    server,
+                    normalized=normalized,
                 )
                 stored[source_name] = payload
+                normalized_by_source[source_name] = normalized
             except rating_mod.RatingError as error:
                 errors[source_name] = str(error).replace(apikey, "[redacted]")
             except Exception:
@@ -613,58 +704,61 @@ class ScoreService:
                 await self.medals.after_sync(qq, None)
             return True, f"同步完成。{NO_RATED_SCORES_MESSAGE}", None
 
-        if self.provider == "sakura":
-            # Sakura 不返回曲名，先补全共享的分析记录，供能力证据与推荐一并引用。
-            for row in result["records"]:
-                row["title"] = self.charts.get((row["id"], row["level"]), {}).get("title") or row["title"]
-        slim = _slim_result(result)
-        # Freeze identity from the binding used by this sync, not optional API metadata.
-        slim['meta'] = {**slim['meta'], 'playerId':player_id, 'server':server, 'provider':self.provider_label}
-        fields = ('id','level','title','highScore','bestScoreRank','clearCount','fullComboCount','dondafulComboCount')
-        normalized = rating_mod.normalize_scores(payload_for_rating, rated_only=False)
-        slim["profileScoreRows"] = unique_score_rows(
-            [
-                {
-                    **{key: row.get(key) for key in fields},
-                    "highScore": row["raw"].get("high_score"),
-                }
-                for row in normalized["rows"]
-            ]
-        )
-        for row in slim["profileScoreRows"]:
-            row["title"] = (
-                self.charts.get((row["id"], row["level"]), {}).get("title")
-                or row["title"]
+        def _build_slim():
+            if self.provider == "sakura":
+                # Sakura 不返回曲名，先补全共享的分析记录，供能力证据与推荐一并引用。
+                for row in result["records"]:
+                    row["title"] = self.charts.get((row["id"], row["level"]), {}).get("title") or row["title"]
+            slim_obj = _slim_result(result)
+            # Freeze identity from the binding used by this sync, not optional API metadata.
+            slim_obj['meta'] = {**slim_obj['meta'], 'playerId': player_id, 'server': server, 'provider': self.provider_label}
+            fields = ('id', 'level', 'title', 'highScore', 'bestScoreRank', 'clearCount', 'fullComboCount', 'dondafulComboCount')
+            normalized = normalized_by_source.get(source) or rating_mod.normalize_scores(payload_for_rating, rated_only=False)
+            slim_obj["profileScoreRows"] = unique_score_rows(
+                [
+                    {
+                        **{key: row.get(key) for key in fields},
+                        "highScore": row["raw"].get("high_score"),
+                    }
+                    for row in normalized["rows"]
+                ]
             )
-        slim["profileSyncChanges"] = score_sync_changes(
-            previous_scores.get(source, []), slim["profileScoreRows"]
-        )
-        slim["profileSyncChanges"]["source"] = source
-        for row in slim["records"]:
-            row["title"] = (
-                self.charts.get((row["id"], row["level"]), {}).get("title")
-                or row["title"]
+            for row in slim_obj["profileScoreRows"]:
+                row["title"] = (
+                    self.charts.get((row["id"], row["level"]), {}).get("title")
+                    or row["title"]
+                )
+            slim_obj["profileSyncChanges"] = score_sync_changes(
+                previous_scores.get(source, []), slim_obj["profileScoreRows"]
             )
-        slim["profileConfigurations"] = await asyncio.to_thread(
-            configuration_scores, result["records"], self.configuration_catalog
-        )
-        target = self._default_target_rank(result["records"])
-        improvement = await asyncio.to_thread(
-            score_rank_mod.analyze_rank_improvements,
-            result["records"],
-            self.charts,
-            self.score_rank,
-            target,
-            per_genre=3,
-            rolls_data=self.rolls,
-        )
-        improvement['items'] = improvement['items'][:8]
-        for item in improvement['items']:
-            item['title'] = self.charts.get((item['id'], item['level']), {}).get('title') or item.get('title')
-        slim['profileImprovement'] = improvement
-        slim['profileSyncedAt'] = datetime.now(timezone.utc).isoformat()
-        slim['profileRating'] = result['summary']['rating']
-        slim["profileSource"] = source
+            slim_obj["profileSyncChanges"]["source"] = source
+            for row in slim_obj["records"]:
+                row["title"] = (
+                    self.charts.get((row["id"], row["level"]), {}).get("title")
+                    or row["title"]
+                )
+            slim_obj["profileConfigurations"] = configuration_scores(
+                result["records"], self.configuration_catalog
+            )
+            target = self._default_target_rank(result["records"])
+            improvement = score_rank_mod.analyze_rank_improvements(
+                result["records"],
+                self.charts,
+                self.score_rank,
+                target,
+                per_genre=3,
+                rolls_data=self.rolls,
+            )
+            improvement['items'] = improvement['items'][:8]
+            for item in improvement['items']:
+                item['title'] = self.charts.get((item['id'], item['level']), {}).get('title') or item.get('title')
+            slim_obj['profileImprovement'] = improvement
+            slim_obj['profileSyncedAt'] = datetime.now(timezone.utc).isoformat()
+            slim_obj['profileRating'] = result['summary']['rating']
+            slim_obj["profileSource"] = source
+            return slim_obj
+
+        slim = await asyncio.to_thread(_build_slim)
         if self.db is not None:
             previous_profile = await asyncio.to_thread(
                 self.db.kv_get, f"profile_values:{qq}:{source}", None
@@ -728,8 +822,10 @@ class ScoreService:
     def _store_payload(
         self, player_id: str, source: str, payload: dict,
         expected_game_player_id: str | None = None, expected_server: str | None = None,
+        *, normalized: dict | None = None,
     ) -> int:
-        normalized = rating_mod.normalize_scores(payload, rated_only=False)
+        if normalized is None:
+            normalized = rating_mod.normalize_scores(payload, rated_only=False)
         rows = []
         for r in normalized["rows"]:
             rows.append({
@@ -790,12 +886,13 @@ class ScoreService:
         if not await self._score_storage_ready(qq, binding):
             return error or self._sync_required_message()
 
-        effective_region = region or ("cn" if binding.get("server") == "cn" else "jp")
+        binding_server = binding.get("server") or self.default_server
+        effective_region = region or ("cn" if binding_server == "cn" else "jp")
         rows = await asyncio.to_thread(self.db.get_scores, str(qq))
         rows = [
             row for row in rows
             if str(row.get("game_player_id") or "") == str(binding.get("player_id") or "")
-            and (not row.get("server") or row.get("server") == binding.get("server"))
+            and (not row.get("server") or row.get("server") == binding_server)
         ]
         if not rows:
             return error or "同步完成，但没有可用于段位评估的成绩。"
@@ -920,13 +1017,11 @@ class ScoreService:
     async def check_storage_warning(self) -> str | None:
         if self.db is None:
             return None
-        stats = await asyncio.to_thread(self.db.storage_stats)
+        db_bytes = await asyncio.to_thread(self.db.db_file_bytes)
         quota_bytes = self.quota_mb * 1024 * 1024
-        ratio = stats["db_bytes"] / quota_bytes if quota_bytes else 0.0
+        ratio = db_bytes / quota_bytes if quota_bytes else 0.0
         if ratio >= self.warn_ratio:
-            await asyncio.to_thread(self.db.kv_set, "low_space_warning", True)
-            return f"rt_link 存储将满：已用 {stats['db_bytes']/1048576:.1f}MiB / 配额 {self.quota_mb}MiB（{ratio*100:.0f}%），请管理员清理。"
-        await asyncio.to_thread(self.db.kv_set, "low_space_warning", False)
+            return f"rt_link 存储将满：已用 {db_bytes/1048576:.1f}MiB / 配额 {self.quota_mb}MiB（{ratio*100:.0f}%），请管理员清理。"
         return None
 
     async def storage_status_text(self) -> str:
@@ -965,9 +1060,9 @@ class ScoreService:
         """只读检查：接近配额时返回提示文本，否则返回空串。"""
         if self.db is None:
             return ""
-        stats = await asyncio.to_thread(self.db.storage_stats)
+        db_bytes = await asyncio.to_thread(self.db.db_file_bytes)
         quota_bytes = self.quota_mb * 1024 * 1024
-        ratio = stats["db_bytes"] / quota_bytes if quota_bytes else 0.0
+        ratio = db_bytes / quota_bytes if quota_bytes else 0.0
         if ratio >= self.warn_ratio:
             return f"⚠️ rt_link 存储将满（{ratio*100:.0f}%），请管理员及时清理。\n"
         return ""
@@ -992,7 +1087,7 @@ class ScoreService:
                         candidates[key].add(int(song_no))
             self._builtin_alias_map = {key: next(iter(ids)) for key, ids in candidates.items() if len(ids) == 1}
         index = dict(self._builtin_alias_map)
-        if self.db is not None:
+        if self.alias_db is not None:
             approved = await asyncio.to_thread(self.alias_db.get_approved_aliases)
             for alias, song_no in (approved or {}).items():
                 key = str(alias or "").strip().lower()
@@ -1002,6 +1097,9 @@ class ScoreService:
 
     def _song_index(self) -> dict:
         """{song_no: {title, titleJa, genre}}，来自谱面数据。"""
+        cache_key = (id(self.charts), len(self.charts), id(self.aliases))
+        if self._song_index_cache is not None and self._song_index_key == cache_key:
+            return self._song_index_cache
         idx = {}
         for (song_no, _level), chart in self.charts.items():
             if song_no not in idx:
@@ -1016,6 +1114,8 @@ class ScoreService:
                 song_no = int(key.partition("|")[0])
                 idx[song_no] = {"title": names[0], "titleJa": names[1] if len(names) > 1 else names[0],
                                 "genre": item.get("metadata", {}).get("genre") or idx.get(song_no, {}).get("genre")}
+        self._song_index_cache = idx
+        self._song_index_key = cache_key
         return idx
 
     def _alias_names(self, song_no) -> list:
@@ -1176,7 +1276,7 @@ class ScoreService:
         for r in records:
             by_song[r.get("id")].append(r)
         lines = []
-        for _, recs in by_song.items():
+        for recs in by_song.values():
             recs.sort(key=lambda x: x.get("level", 0))
             title = recs[0].get("title") or str(recs[0].get("id"))
             title_ja = recs[0].get("titleJa")
@@ -1229,7 +1329,7 @@ class ScoreService:
         ura = sum(1 for r in records if r.get("level") == 5)
         lines = [
             f"综合 Rating {rating_mod.format_total_rt(summary.get('rating', 0))}{rating_mod.best20_count_label(meta.get('best20Count'))}",
-            f"七维能力：" + self._dimension_lines(summary, rating_mod.AI_DIMENSION_NAMES),
+            "七维能力：" + self._dimension_lines(summary, rating_mod.AI_DIMENSION_NAMES),
             f"覆盖谱面：{len(records)} 张（魔王 {oni} / 里魔王 {ura}）｜玩家 {meta.get('playerId')}（{meta.get('server')}）",
             "说明：本 Rating 仅评估鬼/里（魔王/里魔王）谱面，1–3 难度不参与评级。",
         ]
@@ -1241,20 +1341,35 @@ class ScoreService:
             qq, "report", render_report_image, "报告"
         )
 
+    @staticmethod
+    def _help_cache_key() -> str:
+        plugin_dir = Path(__file__).resolve().parent
+        parts = []
+        for name in ("help_image.py", "command_catalog.py"):
+            try:
+                st = (plugin_dir / name).stat()
+                parts.append(f"{name}:{st.st_mtime_ns}:{st.st_size}")
+            except OSError:
+                parts.append(name)
+        return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:12]
+
     async def generate_help_image(self, qq) -> tuple[bool, str]:
-        """生成包含绑定实图和完整说明的帮助长图。"""
-        out_dir = self.report_dir
-        if not out_dir and self.db is not None:
-            out_dir = os.path.dirname(os.path.abspath(self.db.db_path))
-        if not out_dir:
-            out_dir = os.path.dirname(os.path.abspath(__file__))
-        path = os.path.join(out_dir, f"help_{qq}_{time.time_ns()}.png")
+        """生成包含绑定实图和完整说明的帮助长图（按内容签名全局缓存）。"""
+        out_dir = self._resolve_output_dir()
+        sig = await asyncio.to_thread(self._help_cache_key)
+        path = os.path.join(out_dir, f"help_cache_{sig}.png")
         try:
-            await asyncio.to_thread(render_help_image, path)
-            await asyncio.to_thread(self._prune_analysis_images, out_dir, "help", qq, path)
+            if await asyncio.to_thread(self._is_nonempty_file, path):
+                return True, path
+            async with self._render_semaphore():
+                if not await asyncio.to_thread(self._is_nonempty_file, path):
+                    await asyncio.to_thread(render_help_image, path)
+                    await asyncio.to_thread(
+                        self._prune_analysis_images, out_dir, "help", "cache", path, 1
+                    )
         except Exception as error:
             self._logger.error(f"生成帮助图片失败：{error}")
-            return False, f"生成帮助图片失败：{error}"
+            return False, "生成帮助图片失败，请稍后重试。"
         return True, path
 
     async def _generate_analysis_image(
@@ -1270,18 +1385,16 @@ class ScoreService:
         if prefix == 'progress' and self.db is not None and (analysis.get('profileConfigurations') or {}).get('available'):
             history = await asyncio.to_thread(self.db.get_configuration_snapshots, qq, configuration_history_payload(analysis))
             analysis = {**analysis, 'configurationHistory':history}
-        out_dir = self.report_dir
-        if not out_dir and self.db is not None:
-            out_dir = os.path.dirname(os.path.abspath(self.db.db_path))
-        if not out_dir:
-            out_dir = os.path.dirname(os.path.abspath(__file__))
-        path = os.path.join(out_dir, f"{prefix}_{qq}_{time.time_ns()}.png")
+        out_dir = self._resolve_output_dir()
+        safe_qq = self._safe_filename_token(qq)
+        path = os.path.join(out_dir, f"{prefix}_{safe_qq}_{time.time_ns()}.png")
         try:
-            await asyncio.to_thread(renderer, analysis, path)
-            await asyncio.to_thread(self._prune_analysis_images, out_dir, prefix, qq, path)
+            async with self._render_semaphore():
+                await asyncio.to_thread(renderer, analysis, path)
+            await asyncio.to_thread(self._prune_analysis_images, out_dir, prefix, safe_qq, path)
         except Exception as e:
             self._logger.error(f"生成{label}图片失败：{e}")
-            return False, f"生成{label}图片失败：{e}"
+            return False, f"生成{label}图片失败，请稍后重试。"
         return True, path
 
     def _prune_analysis_images(self, out_dir, prefix, qq, keep_path, retain=3) -> None:
@@ -1385,7 +1498,7 @@ class ScoreService:
         dondaful = sum(1 for r in records if (r.get("dondafulComboCount") or 0) > 0)
         lines = [
             f"综合 Rating {rating_mod.format_total_rt(summary.get('rating', 0))}{rating_mod.best20_count_label((analysis.get('meta') or {}).get('best20Count'))} ｜ 谱面 {len(records)} 张 ｜ 全连 {full_combo} ｜ 咚大福（全良）{dondaful}",
-            f"七维能力：" + self._dimension_lines(summary, rating_mod.AI_DIMENSION_NAMES),
+            "七维能力：" + self._dimension_lines(summary, rating_mod.AI_DIMENSION_NAMES),
             f"强项：{strengths}",
             f"弱项：{weaknesses}",
         ]
@@ -1511,24 +1624,24 @@ class ScoreService:
         filtered = self._filter_records(records, level=level)
         if not filtered:
             return "该难度暂无成绩。"
-        accs = sorted((r.get("accuracy") or 0 for r in filtered), reverse=True)
+        accs = sorted(r.get("accuracy") or 0 for r in filtered)
         n = len(accs)
         avg = sum(accs) / n
-        low = accs[int(n * 0.25)]
-        high = accs[int(n * 0.75)]
+        low = accs[min(int(n * 0.25), n - 1)]
+        high = accs[min(int(n * 0.75), n - 1)]
         best = sorted(filtered, key=lambda r: -(r.get("accuracy") or 0))[:3]
         worst = sorted(filtered, key=lambda r: (r.get("accuracy") or 0))[:3]
         lines = [
             f"精度概况：平均 {avg*100:.1f}% ｜ 中位段 {low*100:.1f}%~{high*100:.1f}%",
-            "精度最高：" + "、".join(f"《{r['title']}》{r['accuracy']*100:.1f}%" for r in best),
-            "精度最低：" + "、".join(f"《{r['title']}》{r['accuracy']*100:.1f}%" for r in worst),
+            "精度最高：" + "、".join(f"《{r['title']}》{(r.get('accuracy') or 0)*100:.1f}%" for r in best),
+            "精度最低：" + "、".join(f"《{r['title']}》{(r.get('accuracy') or 0)*100:.1f}%" for r in worst),
         ]
         return "\n".join(lines)
 
     # ------------------------------------------------------------------
     # 自定义条件检索（成绩 / 谱面库）
     # ------------------------------------------------------------------
-    SORT_LABELS = {
+    SORT_LABELS: ClassVar[dict[str, str]] = {
         "rating": "Rating", "score": "分数", "accuracy": "精度", "constant": "定数",
         "notes": "音符数", "gap": "距目标缺口", "rank": "评价", "updated": "更新时间",
         "title": "曲名", "id": "曲目 ID",
@@ -1537,7 +1650,7 @@ class ScoreService:
     async def _alias_index(self) -> dict:
         """{song_no: [别名, ...]}，供检索时按别名匹配（内置别名 + 已审核别名）。"""
         approved = {}
-        if self.db is not None:
+        if self.alias_db is not None:
             approved = await asyncio.to_thread(self.alias_db.get_approved_aliases)
         return song_alias_mod.build_alias_index(self.aliases, approved)
 
@@ -1564,11 +1677,13 @@ class ScoreService:
                         "reason": "有同步成绩，但当前无可用评级",
                     },
                 )
-        result = score_query_mod.select(
+        alias_index = await self._alias_index()
+        result = await asyncio.to_thread(
+            score_query_mod.select,
             self._records(analysis),
             self.charts,
             self.score_rank,
-            alias_index=await self._alias_index(),
+            alias_index=alias_index,
             unrated=list(unrated.values()),
             rolls_data=self.rolls,
             **filters,
@@ -1695,7 +1810,7 @@ class ScoreService:
             return json.dumps({"status": "unavailable", "message": "谱面分析库尚未安装。"}, ensure_ascii=False)
         prefix_level, clean = parse_song_query(song_name)
         selected = parse_difficulty(level) if level else prefix_level
-        if level and selected is None:
+        if (level or prefix_level is not None) and selected not in (4, 5):
             return json.dumps({"status": "invalid_argument", "message": "难度仅支持鬼/里（4/5）。"}, ensure_ascii=False)
         if level and prefix_level and selected != prefix_level:
             return json.dumps({"status": "invalid_argument", "message": "曲名前缀与 level 难度冲突。"}, ensure_ascii=False)
@@ -1719,7 +1834,7 @@ class ScoreService:
         for r in matched:
             by_id[r.get("id")].append(r)
         lines = []
-        for _, recs in by_id.items():
+        for recs in by_id.values():
             recs.sort(key=lambda x: x.get("level"))
             title = recs[0].get("title")
             title_ja = recs[0].get("titleJa")
@@ -1739,10 +1854,17 @@ class ScoreService:
 
     @staticmethod
     def _updated_ts(record: dict) -> float:
-        s = str(record.get("updatedAt") or "").replace(" ", "T")
+        s = str(record.get("updatedAt") or "").strip().replace(" ", "T")
+        if not s:
+            return 0.0
+        try:
+            iso = s[:-1] + "+00:00" if s.endswith(("Z", "z")) else s
+            return datetime.fromisoformat(iso).timestamp()
+        except ValueError:
+            pass
         try:
             return datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S").timestamp()
-        except Exception:
+        except ValueError:
             return 0.0
 
     async def get_recent_scores_text(self, qq, days=1) -> str:
@@ -1765,10 +1887,17 @@ class ScoreService:
         analysis, err = await self._get_analysis(qq)
         if err:
             return err
-        matched = self._match_records(self._records(analysis), song_name) if song_name else None
+        records = self._records(analysis)
+        if song_name:
+            prefix_level, clean = parse_song_query(song_name)
+            matched = await self._resolve_query_to_records(records, clean)
+            if prefix_level is not None:
+                matched = [r for r in matched if r.get("level") == prefix_level]
+        else:
+            matched = None
         if song_name and not matched:
             return f"未找到与「{song_name}」匹配的曲目。"
-        targets = matched[:1] if matched else sorted(self._records(analysis), key=lambda r: -(r.get("rating") or 0))[:1]
+        targets = matched[:1] if matched else sorted(records, key=lambda r: -(r.get("rating") or 0))[:1]
         if not targets:
             return "暂无成绩记录。"
         target = targets[0]
@@ -1855,15 +1984,20 @@ class ScoreService:
             target_rank = self._default_target_rank(records)
             counts = defaultdict(int)
             for record in records:
-                counts[int(record.get("bestScoreRank") or 0)] += 1
-            mode = max(counts.items(), key=lambda item: (item[1], item[0]))[0]
-            note = (
-                f"（未指定目标评价：取你最常拿到的「{score_rank_mod.score_rank_name(mode)}」"
-                f"的上一档）"
-            )
+                rank = int(record.get("bestScoreRank") or 0)
+                if score_rank_mod.SCORE_RANK_MIN <= rank <= score_rank_mod.SCORE_RANK_MAX:
+                    counts[rank] += 1
+            if counts:
+                mode = max(counts.items(), key=lambda item: (item[1], item[0]))[0]
+                mode_name = score_rank_mod.score_rank_name(mode)
+                if mode >= score_rank_mod.SCORE_RANK_MAX:
+                    note = f"（未指定目标评价：你最常拿到的已是最高档「{mode_name}」）"
+                else:
+                    note = f"（未指定目标评价：取你最常拿到的「{mode_name}」的上一档）"
 
         levels = (level,) if level in (4, 5) else (4, 5)
-        result = score_rank_mod.analyze_rank_improvements(
+        result = await asyncio.to_thread(
+            score_rank_mod.analyze_rank_improvements,
             records,
             self.charts,
             self.score_rank,
@@ -1956,18 +2090,16 @@ class ScoreService:
             return False, error
         result["note"] = note
 
-        out_dir = self.report_dir
-        if not out_dir and self.db is not None:
-            out_dir = os.path.dirname(os.path.abspath(self.db.db_path))
-        if not out_dir:
-            out_dir = os.path.dirname(os.path.abspath(__file__))
-        path = os.path.join(out_dir, f"improve_{qq}_{time.time_ns()}.png")
+        out_dir = self._resolve_output_dir()
+        safe_qq = self._safe_filename_token(qq)
+        path = os.path.join(out_dir, f"improve_{safe_qq}_{time.time_ns()}.png")
         try:
-            await asyncio.to_thread(render_improve_image, result, path)
-            await asyncio.to_thread(self._prune_analysis_images, out_dir, "improve", qq, path)
+            async with self._render_semaphore():
+                await asyncio.to_thread(render_improve_image, result, path)
+            await asyncio.to_thread(self._prune_analysis_images, out_dir, "improve", safe_qq, path)
         except Exception as error:  # noqa: BLE001 - 渲染失败直接回报用户
             self._logger.error(f"生成评价提升图片失败：{error}")
-            return False, f"生成评价提升图片失败：{error}"
+            return False, "生成评价提升图片失败，请稍后重试。"
         return True, path
 
     # ------------------------------------------------------------------
@@ -1978,7 +2110,7 @@ class ScoreService:
             return "无法识别你的 QQ 号。"
         if not await self._binding(qq):
             return unbound_message(qq)
-        if self.db is None:
+        if self.alias_db is None:
             return "本地存储未启用，无法设置别名。"
         target = (target or "").strip()
         alias = (alias or "").strip()
@@ -2004,9 +2136,9 @@ class ScoreService:
         )
 
     async def list_pending_aliases_text(self) -> str:
-        if self.db is None:
+        if self.alias_db is None:
             return "本地存储未启用。"
-        pending = await asyncio.to_thread(self.db.list_pending_aliases)
+        pending = await asyncio.to_thread(self.alias_db.list_pending_aliases)
         if not pending:
             return "当前没有待审批的别名。"
         lines = [f"待审批别名（{len(pending)} 条）："]
@@ -2017,13 +2149,13 @@ class ScoreService:
         return "\n".join(lines)
 
     async def approve_aliases_text(self, args) -> str:
-        if self.db is None:
+        if self.alias_db is None:
             return "本地存储未启用。"
         arg = (args or "").strip()
         if not arg:
             return "用法：/rtlink aliasapprove all  或  /rtlink aliasapprove <编号> [编号...]"
         if unicodedata.normalize("NFKC", arg).casefold() == "all":
-            pending = await asyncio.to_thread(self.db.list_pending_aliases)
+            pending = await asyncio.to_thread(self.alias_db.list_pending_aliases)
             ids = [a["id"] for a in pending]
         else:
             ids = []
@@ -2037,7 +2169,7 @@ class ScoreService:
                 ids.append(number)
         if not ids:
             return "没有可审批的编号。"
-        approved = await asyncio.to_thread(self.db.approve_aliases, ids)
+        approved = await asyncio.to_thread(self.alias_db.approve_aliases, ids)
         if not approved:
             return "没有成功通过的条目（可能已处理或编号不存在）。"
         return f"已通过 {len(approved)} 条别名审批（编号：{'、'.join(str(i) for i in approved)}）。现在可用别名查询。"

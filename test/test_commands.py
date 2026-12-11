@@ -23,7 +23,12 @@ mock.install()
 
 import main  # noqa: E402
 
-APIKEY = open(os.path.join(_PROJECT_ROOT, "apikey.key"), encoding="utf-8").read().strip()
+def _load_apikey() -> str:
+    key_path = os.path.join(_PROJECT_ROOT, "apikey.key")
+    with open(key_path, encoding="utf-8") as handle:
+        return handle.read().strip()
+
+
 PLAYER_ID = "30053354"  # apikey.key 对应账号的玩家 ID（国服）
 OUTPUT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cmd_output.txt")
 
@@ -47,6 +52,7 @@ async def invoke(fn, plugin, event, *args):
 
 
 async def run() -> list[str]:
+    apikey = _load_apikey()
     out = []
     plugin = make_plugin()
     bind_fn = main.RTLinkPlugin.bind
@@ -62,13 +68,13 @@ async def run() -> list[str]:
 
     # 1) 群聊绑定 → 应被拒绝
     grp = mock.AstrMessageEvent(qq, private=False, is_admin=False,
-                                message_str=f"/rtlink bind {APIKEY} {PLAYER_ID} cn")
-    add("群聊 /rtlink bind", (await invoke(bind_fn, plugin, grp, APIKEY, PLAYER_ID, "cn"))[0])
+                                message_str=f"/rtlink bind {apikey} {PLAYER_ID} cn")
+    add("群聊 /rtlink bind", (await invoke(bind_fn, plugin, grp, apikey, PLAYER_ID, "cn"))[0])
 
     # 2) 私聊绑定 → 成功
     priv = mock.AstrMessageEvent(qq, private=True, is_admin=False,
-                                 message_str=f"/rtlink bind {APIKEY} {PLAYER_ID} cn")
-    add("私聊 /rtlink bind", (await invoke(bind_fn, plugin, priv, APIKEY, PLAYER_ID, "cn"))[0])
+                                 message_str=f"/rtlink bind {apikey} {PLAYER_ID} cn")
+    add("私聊 /rtlink bind", (await invoke(bind_fn, plugin, priv, apikey, PLAYER_ID, "cn"))[0])
 
     # 3) 私聊查分
     score_evt = mock.AstrMessageEvent(qq, private=True, is_admin=False,

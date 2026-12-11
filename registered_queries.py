@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import threading
 import time
 from contextlib import closing
 from datetime import datetime, timezone
@@ -141,7 +142,10 @@ def _fingerprint(definition):
 class QueryRegistry:
     def __init__(self, path):
         self.path = path
+        self._cache_lock = threading.Lock()
+        self._enabled_cache = None
         with closing(self._connect()) as db, db:
+            db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS definitions (
                     id TEXT PRIMARY KEY, version INTEGER NOT NULL,
@@ -169,7 +173,9 @@ class QueryRegistry:
                     )
 
     def _connect(self):
-        return sqlite3.connect(self.path, timeout=5)
+        conn = sqlite3.connect(self.path, timeout=5)
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
 
     @staticmethod
     def _current(db, ident):
@@ -210,8 +216,12 @@ class QueryRegistry:
         return updated
 
     def list(self, enabled_only=False):
+        if enabled_only:
+            with self._cache_lock:
+                if self._enabled_cache is not None:
+                    return [dict(item) for item in self._enabled_cache]
         with closing(self._connect()) as db:
-            return [
+            rows = [
                 json.loads(row[0])
                 for row in db.execute(
                     "SELECT r.payload FROM definitions d JOIN revisions r "
@@ -220,6 +230,11 @@ class QueryRegistry:
                     (enabled_only,),
                 )
             ]
+        if enabled_only:
+            with self._cache_lock:
+                self._enabled_cache = rows
+            return [dict(item) for item in rows]
+        return rows
 
     def get(self, ident):
         with closing(self._connect()) as db:
@@ -306,13 +321,16 @@ class QueryRegistry:
                 ):
                     raise QueryError("最多可同时启用 32 项查询。", 409)
                 definition = definition or current["definition"]
-            return self._write(
+            updated = self._write(
                 db,
                 definition,
                 state,
                 {"kind": "human", "actor": actor, "operation": operation},
                 current,
             )
+            with self._cache_lock:
+                self._enabled_cache = None
+            return updated
 
     def reserve_draft_request(self, request_hash):
         # Count provider attempts even when the provider fails or the plugin reloads.
@@ -353,13 +371,16 @@ class QueryRegistry:
             ).fetchone()[0]
             if count >= 20:
                 raise QueryError("待审 AI 草稿已达 20 项。", 429)
-            return self._write(
+            created = self._write(
                 db,
                 definition,
                 "draft",
                 {"kind": "ai", "provider": provider, "request_hash": request_hash},
                 None,
             )
+            with self._cache_lock:
+                self._enabled_cache = None
+            return created
 
 
 class QueryExecutor:

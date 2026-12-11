@@ -200,7 +200,13 @@ def validate_queries(queries):
     return json.loads(encoded)
 
 
-def item_arguments(item, parse_level, parse_rank):
+def _valid_dan_years(catalog) -> set[int]:
+    courses = (catalog or {}).get("courses") if isinstance(catalog, dict) else None
+    years = {int(c["year"]) for c in (courses or ()) if isinstance(c, dict) and isinstance(c.get("year"), int)}
+    return {0} | (years or {2022, 2023, 2024, 2025, 2026})
+
+
+def item_arguments(item, parse_level, parse_rank, catalog=None):
     if not isinstance(item, dict) or set(item) - {"tool", "args"}:
         raise ValueError("每项格式为 {tool: 工具名, args: 参数对象}。")
     tool = item.get("tool")
@@ -247,8 +253,12 @@ def item_arguments(item, parse_level, parse_rank):
         maximum = 20 if tool == "get_chart_analysis" else 200
         if not 1 <= args["limit"] <= maximum:
             raise ValueError(f"limit 必须为 1–{maximum}。")
-    if "year" in args and args["year"] not in (0, 2022, 2023, 2024, 2025, 2026):
-        raise ValueError("year 为 2022–2026，公开查询可用 0 表示不限。")
+    if "year" in args:
+        valid_years = _valid_dan_years(catalog)
+        if args["year"] not in valid_years:
+            years = sorted(y for y in valid_years if y)
+            span = f"{years[0]}–{years[-1]}" if years else "2022–2026"
+            raise ValueError(f"year 为 {span}，公开查询可用 0 表示不限。")
     if tool == "evaluate_player_dan" and not args["year"]:
         raise ValueError("段位评估需要指定年份。")
     if args.get("target_rank"):
@@ -305,7 +315,7 @@ async def run_queries(service, qq, queries, catalog, parse_level, parse_rank):
         for index, item in enumerate(queries, 1):
             result = {"index": index}
             try:
-                tool, args = item_arguments(item, parse_level, parse_rank)
+                tool, args = item_arguments(item, parse_level, parse_rank, catalog)
             except ValueError as error:
                 result.update(status="invalid_argument", message=str(error))
                 results.append(result)
@@ -420,14 +430,30 @@ def render_result(batch, attachment=None):
                 + value[len(value) - (low + 1) // 2 :]
             )
     rendered = dumps(preview)
-    # JSON escaping can expand previews; reduce only previews, never query identity.
+    # JSON escaping can expand previews; reduce previews first, then demote complete data rows.
     while len(rendered) > MAX_OUTPUT_CHARS:
         largest = max(preview["results"], key=lambda row: len(row.get("preview", "")))
         value = largest.get("preview", "")
-        if not value:
-            raise ValueError("查询结果元数据超过文本容量。")
-        largest["preview"] = value[: len(value) // 2]
-        rendered = dumps(preview)
+        if value:
+            largest["preview"] = value[: len(value) // 2]
+            rendered = dumps(preview)
+            continue
+        with_data = [row for row in preview["results"] if "data" in row]
+        if with_data:
+            biggest = max(with_data, key=lambda row: len(dumps(row["data"])))
+            raw = biggest.pop("data")
+            text = raw if isinstance(raw, str) else dumps(raw)
+            biggest["complete"] = False
+            biggest["preview"] = text[: max(0, min(256, len(text) // 2))] + "\n…材料省略…"
+            rendered = dumps(preview)
+            continue
+        with_message = max(preview["results"], key=lambda row: len(str(row.get("message", ""))))
+        msg = str(with_message.get("message", ""))
+        if len(msg) > 32:
+            with_message["message"] = msg[: len(msg) // 2] + "…"
+            rendered = dumps(preview)
+            continue
+        break
     return rendered
 
 

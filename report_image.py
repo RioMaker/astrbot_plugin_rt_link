@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import math
 import os
+import threading
 from datetime import datetime
-from functools import lru_cache
 from statistics import median
 
 from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont
@@ -256,9 +256,24 @@ def _font_path():
     return path
 
 
-@lru_cache(maxsize=64)
+_FONT_TLS = threading.local()
+
+
 def _font(size, bold=False):
-    return ImageFont.truetype(_font_path(), size=size)
+    # FreeType font objects are not thread-safe across concurrent Pillow worker
+    # threads; cache per thread and drop the unused bold flag from the key.
+    cache = getattr(_FONT_TLS, "fonts", None)
+    if cache is None:
+        cache = {}
+        _FONT_TLS.fonts = cache
+    key = int(size)
+    font = cache.get(key)
+    if font is None:
+        if len(cache) >= 64:
+            cache.clear()
+        font = ImageFont.truetype(_font_path(), size=key)
+        cache[key] = font
+    return font
 
 
 def _text(draw, value, x, y, size, color=INK, bold=False, align="left"):
@@ -372,17 +387,25 @@ def _draw_ring(draw, rating):
 
 
 def _planet_glow(image, x, y, radius, color):
-    layer = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    pad = math.ceil(radius * 5) + 4
+    x0 = max(0, math.floor(x - pad))
+    y0 = max(0, math.floor(y - pad))
+    x1 = min(image.width, math.ceil(x + pad))
+    y1 = min(image.height, math.ceil(y + pad))
+    if x1 <= x0 or y1 <= y0:
+        return
+    layer = Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 0))
     ld = ImageDraw.Draw(layer)
-    ld.ellipse((x - radius * 2, y - radius * 2, x + radius * 2, y + radius * 2), fill=color + "88")
+    lx, ly = x - x0, y - y0
+    ld.ellipse((lx - radius * 2, ly - radius * 2, lx + radius * 2, ly + radius * 2), fill=color + "88")
     layer = layer.filter(ImageFilter.GaussianBlur(radius))
-    image.alpha_composite(layer)
+    image.alpha_composite(layer, (x0, y0))
 
 
 def _draw_header_footer(draw, data):
     _text(draw, "鼓迹", 70, 58, 33, INK, True)
     _text(draw, "TAIKO TRACE", 160, 70, 15, ACCENT, True)
-    _text(draw, f"PLAYER {data['playerId']}", 1370, 56, 15, INK, True, "right")
+    _text(draw, _truncate(draw, f"PLAYER {data['playerId']}", 760, 15, True), 1370, 56, 15, INK, True, "right")
     _text(draw, f"{data['generatedAt']} · {data['server']} · {data['model']}", 1370, 82, 13, MUTED, False, "right")
     draw.line((70, 120, 1370, 120), fill=LINE, width=2)
     _text(draw, data["sourceNote"], 70, 2655, 12, MUTED)
@@ -419,7 +442,7 @@ def _draw_hero(draw, data):
         if x + width > 1320:
             x, y = 528, y + 42
         _box(draw, x, y, width, 32, SURFACE_SOFT, radius=16)
-        _text(draw, value, x + 15, y + 7, 15, INK_SOFT, True)
+        _text(draw, _truncate(draw, value, width - 30, 15, True), x + 15, y + 7, 15, INK_SOFT, True)
         x += width + 10
 
 
@@ -432,7 +455,7 @@ def _draw_galaxy(image, draw, data):
     orbit_layer = Image.new("RGBA", (620, 420), (0, 0, 0, 0))
     od = ImageDraw.Draw(orbit_layer)
     local_cx, local_cy = 310, 210
-    for index, planet in enumerate(data["planets"]):
+    for index, _planet in enumerate(data["planets"]):
         rx, ry = 72 + index * 38, 30 + index * 15
         od.ellipse((local_cx - rx, local_cy - ry, local_cx + rx, local_cy + ry), outline=(151, 184, 226, 38 + index * 3), width=2)
     rotated = orbit_layer.rotate(7, resample=Image.Resampling.BICUBIC, expand=False)

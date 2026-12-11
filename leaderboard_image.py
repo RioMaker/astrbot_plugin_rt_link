@@ -112,12 +112,30 @@ def _portrait(data, owner, size):
     )
 
 
-def _avatar(draw, image, center, size, data, owner):
-    x, y = (value - size // 2 for value in center)
+@lru_cache(maxsize=1)
+def _background():
+    with Image.open(BACKGROUND) as source:
+        return source.convert("RGB")
+
+
+@lru_cache(maxsize=8)
+def _circle_mask(size):
     scale = 3
     mask = Image.new("L", (size * scale, size * scale))
     ImageDraw.Draw(mask).ellipse((0, 0, mask.width - 1, mask.height - 1), fill=255)
-    mask = mask.resize((size, size), Image.Resampling.LANCZOS)
+    return mask.resize((size, size), Image.Resampling.LANCZOS)
+
+
+@lru_cache(maxsize=8)
+def _crown_sprite(name, size):
+    with Image.open(theme.ASSETS / name) as source:
+        crown = source.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+    return crown.rotate(-12, resample=Image.Resampling.BICUBIC, expand=True)
+
+
+def _avatar(draw, image, center, size, data, owner):
+    x, y = (value - size // 2 for value in center)
+    mask = _circle_mask(size)
     portrait = _portrait(data, owner, size)
     image.paste(portrait, (x, y), mask)
     draw.ellipse(
@@ -128,9 +146,7 @@ def _avatar(draw, image, center, size, data, owner):
 
 
 def _crown(image, name, x, y, size):
-    with Image.open(theme.ASSETS / name) as source:
-        crown = source.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
-    crown = crown.rotate(-12, resample=Image.Resampling.BICUBIC, expand=True)
+    crown = _crown_sprite(name, size)
     image.paste(crown, (x - crown.width // 2, y - crown.height // 2), crown)
 
 
@@ -158,12 +174,12 @@ def render_progress_leaderboard(
     elif len(entries) == LIMIT and not newcomers and len(podium_entries) == 3:
         height = 1400
     image = Image.new("RGB", (1120, height), "#080f36")
-    with Image.open(BACKGROUND) as source:
-        image.paste(source.crop((0, 0, 1120, table_y + 44)))
-        # The template's short date caption had rules on either side at y=109.
-        image.paste(source.crop((0, 103, 1120, 108)), (0, 108))
-        if not podium:
-            image.paste(source.crop((0, 538, 1120, 582)), (0, table_y))
+    source = _background()
+    image.paste(source.crop((0, 0, 1120, table_y + 44)))
+    # The template's short date caption had rules on either side at y=109.
+    image.paste(source.crop((0, 103, 1120, 108)), (0, 108))
+    if not podium:
+        image.paste(source.crop((0, 538, 1120, 582)), (0, table_y))
     draw = ImageDraw.Draw(image)
     title = {"day": "进步日榜", "week": "进步周榜", "month": "进步月榜"}[period]
     draw.text(
@@ -216,7 +232,13 @@ def render_progress_leaderboard(
             anchor="mm",
             stroke_width=1,
         )
-        draw.text((x, id_y), entry.player_id, font=_font(22), fill=MUTED, anchor="mm")
+        draw.text(
+            (x, id_y),
+            _fit_label(str(entry.player_id or "—"), 240, 22),
+            font=_font(22),
+            fill=MUTED,
+            anchor="mm",
+        )
         draw.text(
             (x - 7, rating_y),
             format_total_rt(entry.end),
@@ -253,8 +275,10 @@ def render_progress_leaderboard(
             label(105, y, "—", 26, MUTED)
         _avatar(draw, image, (207, y), 35, avatars.get(entry.owner), entry.owner)
         label(245, y, _fit_label(entry.nickname, 195, 26), 26, anchor="lm")
-        id_size = min(23, int(184 * 23 / _font(23).getlength(entry.player_id)))
-        label(552, y, entry.player_id, id_size, MUTED)
+        pid_text = str(entry.player_id or "—")
+        pid_width = _font(23).getlength(pid_text)
+        id_size = max(12, min(23, int(184 * 23 / pid_width))) if pid_width > 0 else 23
+        label(552, y, _fit_label(pid_text, 184, id_size), id_size, MUTED)
         rt = format_total_rt(entry.end)
         if entry.pending == "sync":
             label(831, y, f"上次 {rt}", 24, MUTED, "rm")
@@ -318,4 +342,4 @@ def render_progress_leaderboard(
             23,
             MUTED,
         )
-    image.save(path, format="PNG", optimize=True)
+    image.save(path, format="PNG", compress_level=6)

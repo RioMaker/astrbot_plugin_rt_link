@@ -18,6 +18,17 @@ const state = {
 };
 const pageSize = 20;
 const dialog = $("account-dialog");
+const confirmDialog = $("confirm-dialog");
+function confirmAction(title, message, okText = "确认") {
+  $("confirm-title").textContent = title;
+  $("confirm-message").textContent = message;
+  $("confirm-ok").textContent = okText;
+  confirmDialog.returnValue = "cancel";
+  return new Promise((resolve) => {
+    confirmDialog.addEventListener("close", () => resolve(confirmDialog.returnValue === "confirm"), { once: true });
+    confirmDialog.showModal();
+  });
+}
 const settingsLimit = $("ai-query-limit");
 const saveSettings = $("save-settings");
 const syncEnabled = $("auto-sync-enabled");
@@ -195,7 +206,9 @@ function renderAccount(container, account) {
       actions.append(button("同步成绩", "", () => mutate(account, source, "sync")));
       if (account.current_source !== source.source) actions.append(button("设为当前来源", "secondary", () => mutate(account, source, "select")));
       actions.append(button("解绑", "danger", async () => {
-        if (window.confirm(`确认解绑 ${account.name} 的 ${names[source.source]}？历史成绩会保留。`)) await mutate(account, source, "unbind");
+        if (await confirmAction("确认解绑", `确认解绑 ${account.name} 的 ${names[source.source]}？历史成绩会保留。`, "确认解绑")) {
+          await mutate(account, source, "unbind");
+        }
       }));
     }
     card.append(actions);
@@ -443,6 +456,7 @@ async function loadMedals(message = "") {
     $("medal-count").hidden = true;
     notice(message + (error.message || "读取勋章失败，请刷新重试。"), true, "medals-notice");
   } finally {
+    medalList.inert = false;
     medalsBusy = false;
   }
 }
@@ -852,7 +866,7 @@ async function loadGroups() {
       : state.groups.length ? "" : "未找到已加入的群，可直接填写群号。";
     notice(message, false, "groups-notice");
   } catch {
-    state.groups = [];
+    state.groupsComplete = false;
     notice("无法读取群列表，可手填群号或刷新重试。", true, "groups-notice");
   } finally {
     refresh.disabled = false;
@@ -923,8 +937,8 @@ function updateSettingsControls() {
 async function syncSettings(section) {
   if (state.settingsBusy || (section && !state.settingsReady)) return;
   const limit = settingsLimit.valueAsNumber;
-  if (section === "ai" && (!Number.isSafeInteger(limit) || limit < 0)) {
-    notice("请输入非负整数。", true, "settings-notice");
+  if (section === "ai" && (!Number.isSafeInteger(limit) || limit < 0 || limit > 100)) {
+    notice("请输入 0 到 100 的整数。", true, "settings-notice");
     return;
   }
   const notices = {
@@ -992,7 +1006,7 @@ async function syncSettings(section) {
   }
 }
 
-async function tab(name, historyOwner) {
+async function tab(name, historyOwner, force = false) {
   state.tab = name;
   if (name !== "users") state.accountVersion++;
   for (const key of ["users", "bot", "medals", "settings"]) {
@@ -1004,7 +1018,7 @@ async function tab(name, historyOwner) {
   if ($("account-footnote").hidden) notice("", false, "notice");
   const load = {
     users: loadUsers, bot: loadBot, medals: loadMedals,
-    settings: syncSettings,
+    settings: () => (force || !state.settingsReady ? syncSettings() : Promise.resolve()),
   }[name];
   if (name === "settings") ratingHistory.open(historyOwner);
   await load();
@@ -1014,7 +1028,7 @@ $("tab-bot").onclick = () => run(() => tab("bot"));
 $("tab-medals").onclick = () => run(() => tab("medals"));
 $("tab-settings").onclick = () => run(() => tab("settings"));
 $("refresh-groups").onclick = loadGroups;
-$("refresh").onclick = () => run(() => tab(state.tab), $("refresh"));
+$("refresh").onclick = () => run(() => tab(state.tab, undefined, true), $("refresh"));
 $("settings-form").onsubmit = (event) => {
   event.preventDefault();
   void syncSettings("ai");
@@ -1067,6 +1081,7 @@ else await run(async () => {
   const context = await bridge.ready();
   const theme = (value) => { document.documentElement.dataset.theme = value.isDark ? "dark" : "light"; };
   theme(context);
-  if (bridge.onContext) bridge.onContext(theme);
+  const detach = bridge.onContext?.(theme);
+  if (typeof detach === "function") window.addEventListener("beforeunload", detach, { once: true });
   await loadUsers();
 });

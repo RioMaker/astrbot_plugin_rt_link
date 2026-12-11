@@ -360,11 +360,12 @@ def _no_match_text(catalog: dict, query: str, song_ids: set, level: int | None) 
 def _best_score(rows: list[dict]) -> dict | None:
     if not rows:
         return None
+    missing = 10**9
     return max(rows, key=lambda row: (
         int(row.get("high_score") or 0),
         int(row.get("best_score_rank") or 0),
-        -int(row.get("ng_cnt") or 0),
-        -int(row.get("ok_cnt") or 0),
+        -(int(row["ng_cnt"]) if row.get("ng_cnt") is not None else missing),
+        -(int(row["ok_cnt"]) if row.get("ok_cnt") is not None else missing),
         str(row.get("update_datetime") or row.get("highscore_datetime") or ""),
     ))
 
@@ -378,7 +379,8 @@ def _score_metric(row: dict, metric: str) -> int | None:
         value = row.get(field)
         return int(value) if value is not None else None
     if metric == "hit_count":
-        fields = ("good_cnt", "ok_cnt", "ng_cnt", "pound_cnt")
+        # 叩击数（叩けた数）= 良 + 可 + 連打，不包含「不可」（未击中）。
+        fields = ("good_cnt", "ok_cnt", "pound_cnt")
         if any(row.get(field_name) is None for field_name in fields):
             return None
         return sum(int(row[field_name]) for field_name in fields)
@@ -421,9 +423,11 @@ def _evaluation_line(condition: dict, score_rows: list[dict | None]) -> tuple[st
     target_gold = _value_text(condition["gold"], condition.get("unit", "count"))
     operator = "≥" if condition["operator"] == ">=" else "<"
     return (
-        f"- {label}（{scope}）：实际 {actual_text}；"
-        f"普通要求 {operator}{target_normal} [{'满足' if normal_ok else '未满足'}]；"
-        f"金要求 {operator}{target_gold} [{'满足' if gold_ok else '未满足'}]",
+        (
+            f"- {label}（{scope}）：实际 {actual_text}；"
+            f"普通要求 {operator}{target_normal} [{'满足' if normal_ok else '未满足'}]；"
+            f"金要求 {operator}{target_gold} [{'满足' if gold_ok else '未满足'}]"
+        ),
         normal_ok,
         gold_ok,
     )

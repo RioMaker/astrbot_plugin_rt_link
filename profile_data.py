@@ -19,6 +19,7 @@ BANDS=[('ultraslow','超慢速','0–<110'),('slow','慢速','110–<140'),
        ('ultrafast','超高速','220–<280'),('rapid','急速','280–330'),('laser','激光级','>330')]
 RESOURCE=Path(__file__).resolve().parent/'resource'/'profile_configurations.v1.json.gz'
 CONFIGURATION_ALGORITHM = 'rhythm-v2-r2-constant-cap-bpm7-branches-v1'
+_ARCHIVED_RESOURCES: set[tuple[str, str]] = set()
 
 def bpm_band(value):
     value=abs(float(value))
@@ -34,7 +35,9 @@ def load_configuration_catalog(charts,path=None):
             raise ValueError('不支持的 BPM 分档版本')
         if payload.get('algorithmVersion') != CONFIGURATION_ALGORITHM:
             raise ValueError('配置理论上限与玩家 Rating 算法不匹配')
-        source=RESOURCE.parent/'charts.v1.json.gz'
+        source=path.parent/'charts.v1.json.gz'
+        if not source.is_file():
+            source=RESOURCE.parent/'charts.v1.json.gz'
         if payload['chartsSha256']!=hashlib.sha256(source.read_bytes()).hexdigest():
             raise ValueError('配置资源与谱面库版本不匹配')
         rebuilt={}
@@ -59,7 +62,7 @@ def configuration_scores(records,catalog):
             if chart.get('branchProfile'):
                 chart={**chart,'feature':{**chart['feature'],'rhythmProfile':chart['configurationRhythmProfile']}}
             selected.append({**row,'chart':chart,'feature':chart['feature']})
-    current={c['key']:c for c in calculate_rhythm_ability(selected,catalog['catalog'])['cells']}
+    current={c['key']:c for c in calculate_rhythm_ability(selected, None, include_extras=False)['cells']}
     cells=[]
     for item in catalog['cells']:
         value=current.get(item['key'])
@@ -86,12 +89,17 @@ def archive_configuration_resources(directory, config):
     """One immutable copy of shared weights per hash, independent of player count."""
     directory = Path(directory) / 'catalog_versions'
     directory.mkdir(parents=True, exist_ok=True)
+    dir_key = str(directory.resolve())
     for name, digest in (('charts.v1.json.gz', config['chartsHash']),
                          (RESOURCE.name, config['resourceHash'])):
         target = directory / (digest + '.json.gz')
+        cache_key = (dir_key, digest)
         if target.exists():
+            if cache_key in _ARCHIVED_RESOURCES:
+                continue
             if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
                 raise ValueError('归档谱面资源校验失败')
+            _ARCHIVED_RESOURCES.add(cache_key)
             continue
         raw = (RESOURCE.parent / name).read_bytes()
         if hashlib.sha256(raw).hexdigest() != digest:
@@ -103,6 +111,7 @@ def archive_configuration_resources(directory, config):
             with os.fdopen(fd, 'wb') as handle:
                 handle.write(raw)
             os.replace(temporary, target)
+            _ARCHIVED_RESOURCES.add(cache_key)
         finally:
             if os.path.exists(temporary):os.unlink(temporary)
 
@@ -412,10 +421,11 @@ def profile_rating_baseline(analysis):
 
 def build_profile_data(analysis, generated_at=None):
     generated_at = generated_at or datetime.now(timezone.utc)
-    analysis = copy.deepcopy(analysis)
+    analysis = dict(analysis)
     # Ignore constant-change annotations left in a cache by the earlier UI.
-    changes = analysis.get("profileSyncChanges")
-    if changes is not None:
+    raw_changes = analysis.get("profileSyncChanges")
+    if raw_changes is not None:
+        changes = dict(raw_changes)
         changes["ratingBaseline"] = changes.get(
             "ratingBaseline", changes.get("valuesBaseline", False)
         )
@@ -425,14 +435,16 @@ def build_profile_data(analysis, generated_at=None):
                 for k, v in row.items()
                 if k not in ("constantDelta", "previousConstant", "aiConstant")
             }
-            for row in changes["items"]
+            for row in changes.get("items") or []
             if row.get("delta") != 0 or row.get("ratingDelta")
         ]
+        analysis["profileSyncChanges"] = changes
     records=[]
-    for row in analysis.get('records') or []:
-        if row.get('level') not in (4,5):continue
-        value=float(row.get('rating') or 0)
+    for original_row in analysis.get('records') or []:
+        if original_row.get('level') not in (4,5):continue
+        value=float(original_row.get('rating') or 0)
         if not math.isfinite(value):continue
+        row = dict(original_row)
         row['rating']=value
         constant = row.get('aiConstant') or row.get('constant')
         row['aiConstant']=float(constant) if constant is not None and math.isfinite(float(constant)) else None
@@ -440,17 +452,22 @@ def build_profile_data(analysis, generated_at=None):
         row['accuracy']=accuracy if math.isfinite(accuracy) else 0
         records.append(row)
     analysis['records']=unique_score_rows(records)
-    analysis.setdefault('meta',{})
-    meta=analysis['meta'];meta.setdefault('playerId','未提供编号')
-    analysis.setdefault('summary',{}).setdefault('rating',0)
+    meta=dict(analysis.get('meta') or {})
+    meta.setdefault('playerId','未提供编号')
+    analysis['meta']=meta
+    summary=dict(analysis.get('summary') or {})
+    summary.setdefault('rating',0)
     if analysis.get('profileRating') is not None:
-        analysis['summary']['rating'] = analysis['profileRating']
+        summary['rating'] = analysis['profileRating']
+    analysis['summary']=summary
     families=(analysis.get('featureAbility') or {}).get('families') or []
     ranked=sorted((r for r in families if (r.get('charts') or 0)>=3),key=lambda r:r['score'],reverse=True)
     empty={'key':'chartPower','score':0,'charts':0}
     when=analysis.get('profileSyncedAt')
     if when:
-        try:label='已同步 '+datetime.fromisoformat(when).astimezone(timezone(timedelta(hours=8))).strftime('%Y.%m.%d %H:%M')
+        try:
+            iso = when[:-1] + '+00:00' if isinstance(when, str) and when.endswith(('Z', 'z')) else when
+            label='已同步 '+datetime.fromisoformat(iso).astimezone(timezone(timedelta(hours=8))).strftime('%Y.%m.%d %H:%M')
         except (ValueError,TypeError):label='同步时间未知'
     else:label='生成 '+generated_at.astimezone(timezone(timedelta(hours=8))).strftime('%Y.%m.%d %H:%M')
     configuration=analysis.get('profileConfigurations') or {'available':False,'bands':BANDS,'cells':[]}

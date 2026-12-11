@@ -37,6 +37,7 @@ class ChartLibrary:
         self.root = Path(root)
         self.charts_hash = charts_hash
         self._build_id = None
+        self._pointer_sig = None
         self._manifest = {}
         self._cache = OrderedDict()
         self._lock = threading.RLock()
@@ -46,14 +47,25 @@ class ChartLibrary:
         """Recheck an installed/repaired generation on the next read."""
         with self._lock:
             self._build_id = None
+            self._pointer_sig = None
             self._cache.clear()
 
     def _refresh(self):
         pointer = self.root / "current.json"
-        if not pointer.is_file():
+        try:
+            st = pointer.stat()
+        except OSError:
             raise ValueError(
                 "谱面分析库尚未安装；管理员需导入 chart_library 数据目录。"
-            )
+            ) from None
+        sig = (st.st_mtime_ns, st.st_size)
+        if (
+            self._build_id is not None
+            and sig == self._pointer_sig
+            and self._db_path is not None
+            and self._db_path.is_file()
+        ):
+            return
         build_id = json.loads(pointer.read_bytes()).get("buildId", "")
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", build_id):
             raise ValueError("谱面分析库版本指针无效。")
@@ -81,6 +93,7 @@ class ChartLibrary:
                 raise ValueError("谱面分析库校验失败。")
             self._manifest, self._db_path, self._build_id = manifest, db_path, build_id
             self._cache.clear()
+        self._pointer_sig = sig
 
     @staticmethod
     def _candidate(row):
@@ -101,7 +114,7 @@ class ChartLibrary:
             rows = db.execute(
                 f"SELECT {fields} FROM catalog c WHERE c.key=?", (song[4:],)
             ).fetchall()
-        elif song.isdigit():
+        elif song.isascii() and song.isdecimal():
             if not 0 < int(song) < 2**63:
                 raise ValueError("歌曲 ID 超出有效范围。")
             rows = db.execute(
@@ -121,7 +134,13 @@ class ChartLibrary:
                     difficulty: max(r[-1] for r in rows if r[3] == difficulty)
                     for difficulty in {r[3] for r in rows}
                 }
-                rows = [r[:-1] for r in rows if strict_name or r[-1] == priorities[r[3]]]
+                seen_keys = set()
+                deduped = []
+                for r in rows:
+                    if (strict_name or r[-1] == priorities[r[3]]) and r[0] not in seen_keys:
+                        seen_keys.add(r[0])
+                        deduped.append(r[:-1])
+                rows = deduped
             else:
                 # Names contain only normalized letters/numbers; LIKE wildcard
                 # input cannot expand beyond literal substring matching.
@@ -195,6 +214,8 @@ class ChartLibrary:
                 raise ValueError("route 为 N、E、M 或 single。")
             with self._lock:
                 self._refresh()
+                build_id = self._build_id
+                ese_revision = self._manifest["eseRevision"]
                 db = sqlite3.connect(self._db_path.as_uri() + "?mode=ro", uri=True)
                 try:
                     candidates = self._resolve(db, song.strip(), level)
@@ -210,80 +231,80 @@ class ChartLibrary:
                     data = self._load(db, candidate["chartKey"][4:])
                 finally:
                     db.close()
-                selected_route = route or data["featureRoute"]
-                if selected_route not in data["routes"]:
-                    return {
-                        "status": "invalid_route",
-                        "availableRoutes": list(data["routes"]),
-                    }
-                selected = data["routes"][selected_route]
-                result = {
-                    "status": "ok",
-                    **candidate,
-                    "buildId": self._build_id,
-                    "eseRevision": self._manifest["eseRevision"],
-                    "algorithm": data["algorithm"],
-                    "source": data["source"],
-                    "route": selected_route,
+            selected_route = route or data["featureRoute"]
+            if selected_route not in data["routes"]:
+                return {
+                    "status": "invalid_route",
                     "availableRoutes": list(data["routes"]),
-                    "timeOrigin": data["timeOrigin"],
-                    "timeReliable": selected["timeReliable"],
-                    "warnings": sorted(set(data["warnings"] + selected["warnings"])),
-                    "limitations": [
-                        "公共谱面参数，不是玩家实测或过关概率。",
-                        "密度/配色突出小节不等同于完整难度排名；整曲特征仅对应 featureRoute。",
-                    ],
-                    "featureRoute": data["featureRoute"],
-                    "definitions": {
-                        "time": "seconds from #START; not audio time",
-                        "density": "tap notes only; yellow rolls/balloons excluded",
-                        "peak2s": "maximum count in a half-open 2s window / 2",
-                        "continuousRun": "consecutive hits with gaps <= 0.25 seconds",
-                        "triplets": "d=don, k=ka, b=dual; overlapping adjacent triples",
-                        "segments": "one measure each; runs may continue across measure boundaries",
-                    },
-                    "mapping": "verified"
-                    if candidate["songIds"]
-                    else "ESE-only; not verified against the game catalog",
                 }
-                if detail == "summary":
-                    result["summary"] = selected["summary"]
-                    result["measureCount"] = len(selected["measures"])
-                    result["hotspots"] = selected["hotspots"]
-                    wanted = {
-                        n for values in selected["hotspots"].values() for n in values
-                    }
-                    result["segments"] = [
-                        m for m in selected["measures"] if m["measure"] in wanted
-                    ][:limit]
-                elif detail == "segments":
-                    measures = [
-                        m
-                        for m in selected["measures"]
-                        if m["measure"] >= (start_measure or 1)
-                        and (not end_measure or m["measure"] <= end_measure)
-                    ]
-                    result.update(
-                        segments=measures[offset : offset + limit],
-                        total=len(measures),
-                        nextOffset=offset + limit
-                        if offset + limit < len(measures)
-                        else None,
+            selected = data["routes"][selected_route]
+            result = {
+                "status": "ok",
+                **candidate,
+                "buildId": build_id,
+                "eseRevision": ese_revision,
+                "algorithm": data["algorithm"],
+                "source": data["source"],
+                "route": selected_route,
+                "availableRoutes": list(data["routes"]),
+                "timeOrigin": data["timeOrigin"],
+                "timeReliable": selected["timeReliable"],
+                "warnings": sorted(set(data["warnings"] + selected["warnings"])),
+                "limitations": [
+                    "公共谱面参数，不是玩家实测或过关概率。",
+                    "密度/配色突出小节不等同于完整难度排名；整曲特征仅对应 featureRoute。",
+                ],
+                "featureRoute": data["featureRoute"],
+                "definitions": {
+                    "time": "seconds from #START; not audio time",
+                    "density": "tap notes only; yellow rolls/balloons excluded",
+                    "peak2s": "maximum count in a half-open 2s window / 2",
+                    "continuousRun": "consecutive hits with gaps <= 0.25 seconds",
+                    "triplets": "d=don, k=ka, b=dual; overlapping adjacent triples",
+                    "segments": "one measure each; runs may continue across measure boundaries",
+                },
+                "mapping": "verified"
+                if candidate["songIds"]
+                else "ESE-only; not verified against the game catalog",
+            }
+            if detail == "summary":
+                result["summary"] = selected["summary"]
+                result["measureCount"] = len(selected["measures"])
+                result["hotspots"] = selected["hotspots"]
+                wanted = {
+                    n for values in selected["hotspots"].values() for n in values
+                }
+                result["segments"] = [
+                    m for m in selected["measures"] if m["measure"] in wanted
+                ][:limit]
+            elif detail == "segments":
+                measures = [
+                    m
+                    for m in selected["measures"]
+                    if m["measure"] >= (start_measure or 1)
+                    and (not end_measure or m["measure"] <= end_measure)
+                ]
+                result.update(
+                    segments=measures[offset : offset + limit],
+                    total=len(measures),
+                    nextOffset=offset + limit
+                    if offset + limit < len(measures)
+                    else None,
+                )
+            else:
+                if selected_route != data["featureRoute"]:
+                    raise ValueError(
+                        "整曲特征仅对应 featureRoute；其他路线请查询 segments。"
                     )
-                else:
-                    if selected_route != data["featureRoute"]:
-                        raise ValueError(
-                            "整曲特征仅对应 featureRoute；其他路线请查询 segments。"
-                        )
-                    pairs = sorted(data["features"].items())
-                    result.update(
-                        features=dict(pairs[offset : offset + limit]),
-                        total=len(pairs),
-                        nextOffset=offset + limit
-                        if offset + limit < len(pairs)
-                        else None,
-                    )
-                return result
+                pairs = sorted(data["features"].items())
+                result.update(
+                    features=dict(pairs[offset : offset + limit]),
+                    total=len(pairs),
+                    nextOffset=offset + limit
+                    if offset + limit < len(pairs)
+                    else None,
+                )
+            return result
         except (
             OSError,
             ValueError,

@@ -10,6 +10,15 @@ const transitions = {
 };
 let actions = {};
 let editing = null;
+let historyVersion = 0;
+const beijingTime = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
+function formatTime(value) {
+  const ts = Date.parse(value);
+  return Number.isFinite(ts) ? beijingTime.format(ts) : "—";
+}
 
 function element(tag, text) {
   const node = document.createElement(tag);
@@ -107,11 +116,13 @@ function render(items) {
 }
 
 async function history(id) {
+  const version = ++historyVersion;
   const data = await bridge.apiGet("admin/queries/history", { id });
+  if (version !== historyVersion) return;
   const rows = data.items.map((row) => {
     const entry = element("details", "");
     const rev = row.revision;
-    entry.append(element("summary", `v${row.version} · ${states[row.state]} · ${sources[rev.kind]} · ${new Date(rev.at).toLocaleString()}`));
+    entry.append(element("summary", `v${row.version} · ${states[row.state]} · ${sources[rev.kind]} · ${formatTime(rev.at)}`));
     if (rev.actor || row.origin.provider) entry.append(element("p", rev.actor || row.origin.provider));
     entry.append(element("pre", JSON.stringify(row.definition, null, 2)));
     return entry;
@@ -162,9 +173,15 @@ $("form").addEventListener("submit", (event) => {
 });
 
 perform(async () => {
-  if (!bridge) throw new Error("请从 AstrBot 管理面板打开此页面。");
-  const setTheme = ({ isDark }) => { document.documentElement.dataset.theme = isDark ? "dark" : "light"; };
-  setTheme(await bridge.ready());
-  bridge.onContext?.(setTheme);
-  await load();
+  try {
+    if (!bridge) throw new Error("请从 AstrBot 管理面板打开此页面。");
+    const setTheme = ({ isDark }) => { document.documentElement.dataset.theme = isDark ? "dark" : "light"; };
+    setTheme(await bridge.ready());
+    const detach = bridge.onContext?.(setTheme);
+    if (typeof detach === "function") window.addEventListener("beforeunload", detach, { once: true });
+    await load();
+  } catch (error) {
+    if ($("items").textContent === "正在读取…") $("items").textContent = "暂时无法读取登记查询。";
+    throw error;
+  }
 });

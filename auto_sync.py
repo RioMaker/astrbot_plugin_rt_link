@@ -103,7 +103,12 @@ class AutoScoreSync:
                     continue
                 return
 
-            await self.service.sync_bound_scores(self._stop, self.logger)
+            try:
+                await self.service.sync_bound_scores(self._stop, self.logger)
+            except Exception as error:  # noqa: BLE001 -- keep background scheduler alive
+                self.logger.warning(
+                    f"rt_link：自动同步任务发生异常（{type(error).__name__}），等待下一次计划重试。"
+                )
             scheduled_at = self.schedule.next_run(
                 max(scheduled_at, datetime.now(BEIJING))
             )

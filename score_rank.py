@@ -111,6 +111,15 @@ SCORE_RANK_ALIASES = {
     8: {"8", "极", "極", "kiwami", "きわみ", "極スコア", "极满", "极+连打满"},
 }
 
+_RANK_ALIAS_MAP = {
+    unicodedata.normalize("NFKC", name).lower(): rank
+    for rank, names in SCORE_RANK_ALIASES.items()
+    for name in names
+}
+
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 # 谱面库覆盖不到的曲目（以及 wiki 未收录的曲目）用估算值兜底：
 # 基本点取 100 万 ÷ 总音符数 最近的 10 的整数倍，该估算值同时充当極スコア 锚点。
 ESTIMATE_TOTAL_SCORE = 1_000_000
@@ -154,24 +163,24 @@ def load_score_rank(path, charts: dict | None = None) -> dict:
         if level not in (4, 5):
             raise ScoreRankDataError(f"评分条目难度必须为 4 或 5：{key}")
         ceiling = value.get("ceiling")
-        if not isinstance(ceiling, int) or ceiling <= 0:
+        if not _is_int(ceiling) or ceiling <= 0:
             raise ScoreRankDataError(f"天井スコア无效：{key}")
         top = value.get("top")
         if top is None:
             top = ceiling
-        if not isinstance(top, int) or top < ceiling:
+        if not _is_int(top) or top < ceiling:
             # 极スコア不可能低于天井スコア；出现时按天井处理，避免算出不可达门槛。
             top = ceiling
         rolls = value.get("rolls")
-        rolls = rolls if isinstance(rolls, int) and rolls >= 0 else 0
+        rolls = rolls if _is_int(rolls) and rolls >= 0 else 0
         speed = value.get("speed")
-        speed = float(speed) if isinstance(speed, (int, float)) and speed > 0 else None
+        speed = float(speed) if isinstance(speed, (int, float)) and not isinstance(speed, bool) and speed > 0 else None
         cleaned[key] = {
             "ceiling": ceiling,
             "top": top,
-            "topMax": value.get("topMax") if isinstance(value.get("topMax"), int) else None,
+            "topMax": value.get("topMax") if _is_int(value.get("topMax")) else None,
             "rolls": rolls,
-            "rollsMax": value.get("rollsMax") if isinstance(value.get("rollsMax"), int) else None,
+            "rollsMax": value.get("rollsMax") if _is_int(value.get("rollsMax")) else None,
             "kind": value.get("kind") or "",
             "speed": speed,
         }
@@ -218,9 +227,9 @@ def parse_score_rank(text) -> int | None:
     value = unicodedata.normalize("NFKC", str(text)).strip().lower()
     if not value:
         return None
-    for rank, names in SCORE_RANK_ALIASES.items():
-        if value in {unicodedata.normalize("NFKC", name).lower() for name in names}:
-            return rank
+    matched = _RANK_ALIAS_MAP.get(value)
+    if matched is not None:
+        return matched
     if value.isdigit():
         number = int(value)
         return number if SCORE_RANK_MIN <= number <= SCORE_RANK_MAX else None
@@ -295,8 +304,9 @@ def rank_threshold(song: dict | None, total_notes: int, rank: int) -> dict:
     if ceiling <= 0:
         return {"score": None, "ceiling": 0, "unit": 0, "rolls": None, "anchor": 0, "exact": False}
 
-    anchor = kiwami_anchor(song, ceiling)
-    rolls = int(song["rolls"]) if song else 0
+    effective_song = song if exact else None
+    anchor = kiwami_anchor(effective_song, ceiling)
+    rolls = int(effective_song["rolls"]) if effective_song else 0
     ratio = SCORE_RANK_RATIOS.get(rank)
     if ratio is None or anchor <= 0:
         return {"score": None, "ceiling": ceiling, "unit": unit, "rolls": rolls,
@@ -315,8 +325,8 @@ def rank_of_score(song: dict | None, total_notes: int, score: int) -> int:
     """按分数反推评价等级 1-8。"""
     if score is None:
         return 0
-    ceiling, _, _ = song_unit(song, total_notes)
-    anchor = kiwami_anchor(song, ceiling)
+    ceiling, _, exact = song_unit(song, total_notes)
+    anchor = kiwami_anchor(song if exact else None, ceiling)
     if anchor <= 0:
         return 0
     for rank in range(SCORE_RANK_MAX, 1, -1):
@@ -718,7 +728,7 @@ def analyze_rank_improvements(
             "id": record.get("id"),
             "level": level,
             "title": record.get("title") or f"Song {record.get('id')}",
-            "titleJa": record.get("titleJa"),
+            "titleJa": record.get("titleJa") or chart.get("titleJa"),
             "genre": chart.get("genre") or "未知",
             "constant": record.get("constant"),
             "rating": record.get("rating"),

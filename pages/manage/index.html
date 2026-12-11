@@ -213,7 +213,7 @@
         <div class="section-title"><h2 id="ai-settings-title">AI 查询设置</h2></div>
         <form id="settings-form" class="filters">
           <label>每条消息的查询次数上限
-            <input id="ai-query-limit" type="number" min="0" step="1" required disabled aria-describedby="settings-help">
+            <input id="ai-query-limit" type="number" min="0" max="100" step="1" required disabled aria-describedby="settings-help">
           </label>
           <button id="save-settings" type="submit" disabled>保存配置</button>
         </form>
@@ -292,6 +292,16 @@
       </fieldset>
       <p id="medal-animation-notice" class="muted settings-status" role="status" hidden></p>
       <img id="medal-animation-preview" width="256" height="256" alt="勋章动画预览" hidden>
+    </form>
+  </dialog>
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <h2 id="confirm-title">确认操作</h2>
+      <p id="confirm-message"></p>
+      <div class="actions">
+        <button value="cancel" class="secondary" autofocus>取消</button>
+        <button id="confirm-ok" value="confirm" class="danger">确认</button>
+      </div>
     </form>
   </dialog>
   <script type="module" src="./app.js"></script>

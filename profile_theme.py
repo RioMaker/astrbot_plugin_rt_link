@@ -1,6 +1,7 @@
 """Shared drawing primitives for the approved RTLink Profile."""
 from __future__ import annotations
 import math
+from functools import lru_cache
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageColor
 if __package__:
@@ -28,12 +29,17 @@ def color_at(colors, t):
     b = ImageColor.getrgb(colors[min(i + 1, len(colors) - 1)])
     return tuple((round(x + (y - x) * f) for (x, y) in zip(a, b)))
 
-def gradient(size, colors):
+@lru_cache(maxsize=64)
+def _gradient_cached(size, colors):
     im = Image.new('RGBA', size)
     d = ImageDraw.Draw(im)
     for x in range(size[0]):
         d.line((x, 0, x, size[1]), fill=(*color_at(colors, x / max(1, size[0] - 1)), 255))
     return im
+
+
+def gradient(size, colors):
+    return _gradient_cached((int(size[0]), int(size[1])), tuple(colors)).copy()
 
 def player_rating_colors(rating):
     relative = rating * 15.5 / MAX_PLAYER_RATING
@@ -67,13 +73,22 @@ def ring(im, cx, cy, r, rating):
         )
 
 
-def asset(im, name, x, y, w, h, opacity=1):
-    a = Image.open(ASSETS / (name + '.png')).convert('RGBA')
+@lru_cache(maxsize=64)
+def load_asset_sprite(name, w, h, opacity_pct=100):
+    with Image.open(ASSETS / (name + '.png')) as src:
+        a = src.convert('RGBA')
     bounds = a.getchannel('A').getbbox()
-    a = a.crop(bounds)
-    a.thumbnail((w, h), Image.Resampling.LANCZOS)
-    if opacity < 1:
+    if bounds:
+        a = a.crop(bounds)
+    a.thumbnail((round(w), round(h)), Image.Resampling.LANCZOS)
+    if opacity_pct < 100:
+        opacity = opacity_pct / 100.0
         a.putalpha(a.getchannel('A').point(lambda q: round(q * opacity)))
+    return a
+
+
+def asset(im, name, x, y, w, h, opacity=1):
+    a = load_asset_sprite(name, round(w), round(h), round(opacity * 100))
     im.alpha_composite(a, (int(x + (w - a.width) / 2), int(y + (h - a.height) / 2)))
 
 def crown_state(row):

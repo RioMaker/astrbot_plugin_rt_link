@@ -511,7 +511,9 @@ def make_web_api(router, config=None):
     )
     routes = []
     context = SimpleNamespace(
-        registered_web_apis=routes, register_web_api=lambda *args: routes.append(args)
+        registered_web_apis=routes,
+        register_web_api=lambda *args: routes.append(args),
+        get_config=lambda: {"dashboard": {"username": "admin"}},
     )
     star = object.__new__(main.RTLinkPlugin)
     star.service, star.context = router, context
@@ -569,7 +571,14 @@ def test_dashboard_auth_no_store_and_unload(system):
         }, 200, {"Cache-Control": "no-store"})
         web.request.username = None
         assert all([(await route[1]())[1] == 401 for route in routes])
+        web.request.username = "api_key:scoped"
+        assert all([(await route[1]())[1] == 403 for route in routes])
+        web.request.username = "other-user"
+        assert all([(await route[1]())[1] == 403 for route in routes])
         web.request.username = "admin"
+        web.request.query = {"unexpected": "1"}
+        assert (await users())[1] == 400
+        web.request.query = {}
         web.request.headers = {"Sec-Fetch-Site": "cross-site"}
         assert all([(await route[1]())[1] == 403 for route in routes])
         web.request.headers = {}

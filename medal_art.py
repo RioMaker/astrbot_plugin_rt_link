@@ -62,11 +62,18 @@ def _png(image):
     return stream.getvalue()
 
 
-@lru_cache(maxsize=len(ART))
+_DATA_URI_CACHE: dict[str, str] = {}
+
+
 def _data_uri(key):
+    cached = _DATA_URI_CACHE.get(key)
+    if cached:
+        return cached
     try:
         image = _icon(key).resize((112, 112), Image.Resampling.LANCZOS)
-        return "data:image/png;base64," + base64.b64encode(_png(image)).decode("ascii")
+        uri = "data:image/png;base64," + base64.b64encode(_png(image)).decode("ascii")
+        _DATA_URI_CACHE[key] = uri
+        return uri
     except (OSError, RuntimeError):
         return ""
 
@@ -89,16 +96,17 @@ def render_animation(icon, template):
     """读取内置模板中对应该图样的 GIF。"""
     if icon not in ART:
         raise ValueError("无效的勋章图案。")
+    if template not in ANIMATION_TEMPLATES:
+        raise ValueError("无效的勋章动画模板。")
     _, folder = ANIMATION_TEMPLATES[template]
     return (MEDAL_RESOURCES / "animations" / folder / f"{icon}.gif").read_bytes()
 
 
 def _date(medal):
-    return (
-        datetime.fromisoformat(medal["awarded_at"])
-        .astimezone(BEIJING)
-        .strftime("%Y.%m.%d")
-    )
+    raw = str(medal["awarded_at"] or "")
+    if raw.endswith(("Z", "z")):
+        raw = raw[:-1] + "+00:00"
+    return datetime.fromisoformat(raw).astimezone(BEIJING).strftime("%Y.%m.%d")
 
 
 def _caption(medal):
@@ -204,6 +212,8 @@ def _wall_tile(canvas, draw, x, y, width, medal):
 def medal_page(items, page=1):
     """每次只绘制一页，图片不落盘、不展示账号标识。"""
     entries = _page_entries(items, page)
+    if not entries:
+        raise ValueError("当前页没有可显示的勋章。")
     if len(items) == 1:
         return _single_medal(items[0])
     count = len(entries)

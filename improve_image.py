@@ -79,7 +79,8 @@ def _level_badge(draw, x, y, level):
 
 def _item_row(draw, x, y, width, item):
     title = item.get("titleJa") or item.get("title") or f"谱面 {item.get('id')}"
-    _text(draw, _truncate(draw, title, width - 96, 16, True), x, y, 16, INK, True)
+    title_max_w = width - 56 if item.get("exact") else width - 108
+    _text(draw, _truncate(draw, title, title_max_w, 16, True), x, y, 16, INK, True)
     _level_badge(draw, x + width - 46, y - 4, item.get("level"))
     if not item.get("exact"):
         _box(draw, x + width - 96, y - 3, 44, 24, "#eceae4", radius=12)
@@ -132,7 +133,7 @@ def render_improve_image(result: dict, out_path: str, generated_at: datetime | N
 
     _text(draw, "鼓迹", 70, 54, 34, INK, True)
     _text(draw, "SCORE RANK PLAN", 160, 67, 15, ACCENT, True)
-    _text(draw, f"PLAYER {data['playerId']}", 1370, 51, 15, INK, True, "right")
+    _text(draw, _truncate(draw, f"PLAYER {data['playerId']}", 760, 15, True), 1370, 51, 15, INK, True, "right")
     _text(draw, f"{data['generatedAt']} · {data['server']} SERVER", 1370, 79, 12, MUTED, False, "right")
     draw.line((70, 116, 1370, 116), fill=LINE, width=2)
 
@@ -149,7 +150,7 @@ def render_improve_image(result: dict, out_path: str, generated_at: datetime | N
         rule = f"门槛 = 该谱極スコア × {ratio*100:.0f}%"
     _text(draw, rule, 108, 292, 20, "#b8c4d0", True)
     if data["note"]:
-        _text(draw, _truncate(draw, data["note"], 1160, 13), 108, 336, 13, "#93a3b5")
+        _text(draw, _truncate(draw, data["note"], 490, 13), 108, 336, 13, "#93a3b5")
 
     draw.line((620, 190, 620, HERO_TOP + HERO_H - 22), fill="#263547", width=2)
     _text(draw, "已有成绩谱面", 680, 194, 13, "#93a3b5", True)

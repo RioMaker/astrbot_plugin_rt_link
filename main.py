@@ -51,6 +51,7 @@ if __package__:
         parse_score_rank,
     )
     from .service import BindingsStore, ScoreService, parse_difficulty
+    from .profile_data import load_configuration_catalog
     from .song_alias import empty_aliases, load_aliases
     from .source_service import MultiSourceService
     from .storage import ScoreDatabase, load_charts, load_dan_courses
@@ -86,6 +87,7 @@ else:
         parse_score_rank,
     )
     from service import BindingsStore, ScoreService, parse_difficulty
+    from profile_data import load_configuration_catalog
     from song_alias import empty_aliases, load_aliases
     from source_service import MultiSourceService
     from storage import ScoreDatabase, load_charts, load_dan_courses
@@ -93,7 +95,7 @@ else:
 PLUGIN_NAME = "rt_link"
 PLUGIN_AUTHOR = "Rio"
 PLUGIN_DESC = "太鼓达人成绩查询、AI v2 Rating 与菌菌 / Sakura 账号管理"
-PLUGIN_VERSION = "v0.23.16"
+PLUGIN_VERSION = "v0.23.17"
 
 DEFAULT_AI_QUERY_LIMIT = 2
 REGISTERED_QUERY_TOOL = "query_rtlink_registered"
@@ -216,6 +218,7 @@ class RTLinkPlugin(Star):
             logger=logger,
         )
         self.chart_installer.start()
+        self.configuration_catalog = load_configuration_catalog(self.charts)
         kinoko_service = ScoreService(
             store=KvBindingsStore(self),
             client_factory=self._make_client,
@@ -232,6 +235,7 @@ class RTLinkPlugin(Star):
             logger=logger,
             chart_library=library,
             chart_installer=self.chart_installer,
+            configuration_catalog=self.configuration_catalog,
         )
 
         sakura_dir = self.data_dir / "sources" / "sakura"
@@ -247,6 +251,7 @@ class RTLinkPlugin(Star):
             warn_ratio=float(self.cfg.get("storage_warn_ratio", 0.8) or 0.8),
             report_dir=str(sakura_dir), logger=logger,
             chart_library=library, chart_installer=self.chart_installer,
+            configuration_catalog=self.configuration_catalog,
         )
         self.service = MultiSourceService(
             {"kinoko": kinoko_service, "sakura": sakura_service},
@@ -264,6 +269,7 @@ class RTLinkPlugin(Star):
         self._terminating = False
 
     async def initialize(self):
+        self.chart_installer.start()
         try:
             await self.service.medals.backfill()
         except Exception as error:  # noqa: BLE001 -- 补发失败不能阻止插件启动
@@ -308,11 +314,11 @@ class RTLinkPlugin(Star):
             if self.auto_sync is not None:
                 await self.auto_sync.close()
         await self.chart_installer.close()
-        try:
-            self.db.close()
-            self.sakura_db.close()
-        except Exception:
-            pass
+        for label, db in (("kinoko", self.db), ("sakura", self.sakura_db)):
+            try:
+                db.close()
+            except Exception as error:  # noqa: BLE001
+                logger.warning(f"rt_link：关闭 {label} 数据库失败（{type(error).__name__}）")
         logger.info("rt_link 插件已卸载")
 
     # ------------------------------------------------------------------
@@ -353,6 +359,9 @@ class RTLinkPlugin(Star):
                     yield result
             else:
                 yield event.plain_result("未知子指令。发送 /rtlink help 查看可用指令。")
+            return
+        if command.admin_only and not event.is_admin():
+            yield event.plain_result(f"无权限：仅管理员可{command.description}。")
             return
         if args and not command.accepts_args:
             yield event.plain_result(f"用法：{command.usage}")
@@ -836,7 +845,9 @@ class RTLinkPlugin(Star):
                 actions = sorted({step["action"] for step in definition["steps"]})
                 parameters = sorted({key for step in definition["steps"] for key in step["inputs"]})
                 entries.append(f"{definition['id']} ({'/'.join(actions)}) [{','.join(parameters)}]")
-            stable.description += "\n已启用查询 ID（动作）[可传入参数]：" + "；".join(entries)
+            marker = "\n已启用查询 ID（动作）[可传入参数]："
+            base_desc = (stable.description or "").split(marker, 1)[0]
+            stable.description = base_desc + marker + "；".join(entries)
             stable.parameters = {**(stable.parameters or {}), "additionalProperties": False,
                                  "required": ["query_id", "args"]}
             tools.add_tool(stable)
@@ -1031,11 +1042,25 @@ class RTLinkPlugin(Star):
                     from astrbot.api.message_components import File
 
                     folder = self.data_dir / "query_exports"
-                    folder.mkdir(parents=True, exist_ok=True)
                     filename = f"rtlink-query-{uuid.uuid4().hex}.json"
                     path = folder / filename
+
+                    def _write_and_prune(target_folder, target_path, content):
+                        target_folder.mkdir(parents=True, exist_ok=True)
+                        target_path.write_text(content, encoding="utf-8")
+                        files = sorted(
+                            target_folder.glob("rtlink-query-*.json"),
+                            key=lambda p: p.stat().st_mtime_ns,
+                            reverse=True,
+                        )
+                        for stale in files[20:]:
+                            try:
+                                stale.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+
                     await asyncio.to_thread(
-                        path.write_text, query_gateway.dumps(batch), encoding="utf-8"
+                        _write_and_prune, folder, path, query_gateway.dumps(batch)
                     )
                     await event.send(
                         event.chain_result([File(file=str(path), name=filename)])

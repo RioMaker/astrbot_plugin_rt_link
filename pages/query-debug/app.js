@@ -51,7 +51,7 @@ function render(response) {
   $("meta").textContent = `${response.name} · ${response.version === null ? states.unsaved : `v${response.version} · ${states[response.state]}`} · ${response.elapsed_ms} ms`;
   $("results").replaceChildren(...response.results.map((part) => {
     const entry = node("article", "");
-    entry.append(node("h3", catalog.actions[part.action].label));
+    entry.append(node("h3", catalog.actions[part.action]?.label || part.action));
     const build = node("p", part.buildId ? `谱面库 ${part.buildId}` : "无法读取谱面库版本");
     build.className = "quiet";
     entry.append(build);
@@ -111,6 +111,7 @@ $("run").addEventListener("submit", (event) => {
   event.preventDefault();
   attempt(async () => {
     $("submit").disabled = true;
+    $("submit").textContent = "运行中…";
     $("output").hidden = true;
     try {
       const args = decode("args", "查询参数");
@@ -118,6 +119,7 @@ $("run").addEventListener("submit", (event) => {
       render(await bridge.apiPost("admin/queries/run", { ...spec, args }));
     } finally {
       $("submit").disabled = false;
+      $("submit").textContent = "运行查询";
     }
   });
 });
@@ -126,7 +128,8 @@ attempt(async () => {
   if (!bridge) throw new Error("请从 AstrBot 管理面板打开此页面。");
   const setTheme = ({ isDark }) => { document.documentElement.dataset.theme = isDark ? "dark" : "light"; };
   setTheme(await bridge.ready());
-  bridge.onContext?.(setTheme);
+  const detach = bridge.onContext?.(setTheme);
+  if (typeof detach === "function") window.addEventListener("beforeunload", detach, { once: true });
   catalog = await bridge.apiGet("admin/queries");
   catalog.items = catalog.items.filter((row) => row.state !== "deleted");
   if (!catalog.items.length) throw new Error("请先在查询管理页创建或恢复一项定义。");

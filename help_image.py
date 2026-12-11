@@ -15,7 +15,7 @@ else:
     from command_catalog import BIND_SAKURA_USAGE, COMMAND_BY_NAME, user_command_rows
     from report_image import _box, _text, _wrapped
 
-WIDTH, HEIGHT = 1440, 9000
+WIDTH, HEIGHT = 1440, 12000
 PLUGIN_DIR = Path(__file__).resolve().parent
 ASSET_DIR = PLUGIN_DIR / "resource" / "help"
 

@@ -4,6 +4,8 @@ import asyncio
 import logging
 import re
 import sqlite3
+import threading
+from decimal import ROUND_HALF_UP, Decimal
 from uuid import uuid4
 
 if __package__:
@@ -104,6 +106,10 @@ def _validate(data):
     return {**data, "name": name.strip(), "description": description.strip()}
 
 
+def _round_rt(value):
+    return float(Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
 def _local_rating(service, owner, binding):
     """批量发放时只认当前绑定对应的有效版本缓存，不触发外部同步。"""
     if service.db is None or not isinstance(binding, dict):
@@ -125,7 +131,7 @@ def _local_rating(service, owner, binding):
         return None
     rating = summary.get("rating")
     if type(rating) in (int, float) and 0 <= rating <= 100000:
-        return round(rating, 2)
+        return _round_rt(rating)
     return None
 
 
@@ -251,9 +257,12 @@ def _upgrade_legacy_animations(conn):
         )
 
 
-def _cache_animation(conn, medal_id, icon, template):
+def _cache_animation(conn, medal_id, icon, template, *, gif=None):
     template = _animation_template(template)
-    gif = medal_art.render_animation(icon, template) if template else None
+    if template and gif is None:
+        gif = medal_art.render_animation(icon, template)
+    elif not template:
+        gif = None
     conn.execute(
         "UPDATE medal_animations SET template=?, gif=? WHERE medal_id=?",
         (template, gif, medal_id),
@@ -264,6 +273,8 @@ class MedalService:
     def __init__(self, router):
         self.router = router
         self.db = router.services["kinoko"].db
+        self._animation_cache: dict[int, bytes | None] = {}
+        self._change_lock = threading.Lock()
         if self.db is not None:
             _initialize(self.db)
 
@@ -320,7 +331,7 @@ class MedalService:
                 {
                     "owner": owner,
                     "now": now_iso(),
-                    "rating": round(rating, 2) if rating is not None else None,
+                    "rating": _round_rt(rating) if rating is not None else None,
                 },
             )
 
@@ -376,27 +387,45 @@ class MedalService:
         return await asyncio.to_thread(self._holders, medal_id, tuple(owners))
 
     def _read_animation(self, number, owner):
+        cached_hit = number in self._animation_cache
         with self.db.transaction() as conn:
-            row = conn.execute(
-                """
-                SELECT m.name, award.owner_id IS NOT NULL AS owned,
-                       CASE WHEN :owner IS NULL OR award.owner_id IS NOT NULL
-                            THEN a.gif END AS gif
-                FROM medal_animations a
-                JOIN medals m ON a.medal_id=m.id
-                LEFT JOIN medal_awards award
-                    ON award.medal_id=m.id AND award.owner_id=:owner
-                WHERE a.number=:number
-                """,
-                {"number": number, "owner": owner},
-            ).fetchone()
+            if cached_hit:
+                row = conn.execute(
+                    """
+                    SELECT m.name, award.owner_id IS NOT NULL AS owned
+                    FROM medal_animations a
+                    JOIN medals m ON a.medal_id=m.id
+                    LEFT JOIN medal_awards award
+                        ON award.medal_id=m.id AND award.owner_id=:owner
+                    WHERE a.number=:number
+                    """,
+                    {"number": number, "owner": owner},
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT m.name, award.owner_id IS NOT NULL AS owned, a.gif AS gif
+                    FROM medal_animations a
+                    JOIN medals m ON a.medal_id=m.id
+                    LEFT JOIN medal_awards award
+                        ON award.medal_id=m.id AND award.owner_id=:owner
+                    WHERE a.number=:number
+                    """,
+                    {"number": number, "owner": owner},
+                ).fetchone()
+                if row is not None:
+                    if len(self._animation_cache) >= 64:
+                        self._animation_cache.clear()
+                    self._animation_cache[number] = row["gif"]
         if row is None:
+            self._animation_cache.pop(number, None)
             raise MedalError(f"没有编号为 #{number} 的勋章。")
         if owner is not None and not row["owned"]:
             raise MedalError(_OWNERSHIP_REQUIRED)
-        if row["gif"] is None:
+        gif = self._animation_cache.get(number) if cached_hit else row["gif"]
+        if gif is None:
             raise MedalError(f"「{row['name']}」尚未配置动画。")
-        return row["gif"]
+        return gif
 
     async def cached_animation(self, number, *, owner=None):
         if (
@@ -414,28 +443,62 @@ class MedalService:
             raise MedalError(_OWNERSHIP_REQUIRED)
         return await self.cached_animation(number, owner=owner)
 
+    def _needs_bound_backfill(self, owner):
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM medals m WHERE m.kind='bound' AND m.enabled=1 "
+                "AND NOT EXISTS (SELECT 1 FROM medal_awards a WHERE a.medal_id=m.id AND a.owner_id=?) "
+                "AND NOT EXISTS (SELECT 1 FROM medal_revocations r WHERE r.medal_id=m.id AND r.owner_id=?) "
+                "LIMIT 1",
+                (owner, owner),
+            ).fetchone()
+        return row is not None
+
     async def owned(self, owner):
         if self.db is None or not owner or owner == BOT_OWNER_ID:
             return []
-        async with self.router._bindings_lock:
-            for service in self.router.services.values():
-                binding = await service._binding(owner)
-                if isinstance(binding, dict) and binding.get("player_id"):
-                    await asyncio.to_thread(self._award_bound, [owner])
-                    break
+        if await asyncio.to_thread(self._needs_bound_backfill, owner):
+            async with self.router._bindings_lock:
+                for service in self.router.services.values():
+                    binding = await service._binding(owner)
+                    if isinstance(binding, dict) and binding.get("player_id"):
+                        await asyncio.to_thread(self._award_bound, [owner])
+                        break
         return await asyncio.to_thread(self._read, owner)
 
     async def manage(self, data):
         data = _validate(data)
         if self.db is None:
             raise MedalError("勋章数据库暂不可用。")
-        async with self.router._bindings_lock:
-            owners = await self._bindings() if data["action"] == "grant" else None
-            return await asyncio.to_thread(self._change, data, owners)
+        if data["action"] == "grant":
+            async with self.router._bindings_lock:
+                owners = await self._bindings()
+                return await asyncio.to_thread(self._change, data, owners)
+        return await asyncio.to_thread(self._change, data, None)
 
     def _change(self, data, owners):
+        with self._change_lock:
+            return self._change_locked(data, owners)
+
+    def _change_locked(self, data, owners):
         action = data["action"]
         medal_id = data.get("id") or uuid4().hex
+        prerendered = None
+        if action in ("update", "animation"):
+            # Pre-load animation bytes outside SQLite write lock to avoid blocking DB.
+            with self.db.transaction() as conn:
+                snap = conn.execute(
+                    "SELECT m.icon, a.template FROM medals m "
+                    "JOIN medal_animations a ON m.id=a.medal_id WHERE m.id=?",
+                    (medal_id,),
+                ).fetchone()
+            if snap is not None:
+                if action == "update" and snap["template"] and snap["icon"] != data["icon"]:
+                    tmpl = _animation_template(snap["template"])
+                    prerendered = (data["icon"], tmpl, medal_art.render_animation(data["icon"], tmpl))
+                elif action == "animation" and snap["template"] != data["template"] and data["template"]:
+                    tmpl = _animation_template(data["template"])
+                    prerendered = (snap["icon"], tmpl, medal_art.render_animation(snap["icon"], tmpl))
         if action == "grant":
             # 在主库锁外查询各来源，避免再次进入同一 SQLite 锁。
             with self.db.transaction() as conn:
@@ -456,7 +519,7 @@ class MedalService:
             conn.execute("BEGIN IMMEDIATE")
             if action != "create":
                 medal = conn.execute(
-                    "SELECT m.icon, a.template FROM medals m "
+                    "SELECT m.icon, a.template, a.number FROM medals m "
                     "JOIN medal_animations a ON m.id=a.medal_id WHERE m.id=?",
                     (medal_id,),
                 ).fetchone()
@@ -474,7 +537,14 @@ class MedalService:
                 affected = 1
             elif action == "update":
                 if medal["template"] and medal["icon"] != data["icon"]:
-                    _cache_animation(conn, medal_id, data["icon"], medal["template"])
+                    tmpl = _animation_template(medal["template"])
+                    gif = (
+                        prerendered[2]
+                        if prerendered and prerendered[:2] == (data["icon"], tmpl)
+                        else None
+                    )
+                    _cache_animation(conn, medal_id, data["icon"], tmpl, gif=gif)
+                    self._animation_cache.pop(medal["number"], None)
                 conn.execute(
                     "UPDATE medals SET name=:name, description=:description, kind=:kind, "
                     "threshold=:threshold, icon=:icon, enabled=:enabled WHERE id=:id",
@@ -483,7 +553,14 @@ class MedalService:
                 affected = 1
             elif action == "animation":
                 if medal["template"] != data["template"]:
-                    _cache_animation(conn, medal_id, medal["icon"], data["template"])
+                    tmpl = _animation_template(data["template"])
+                    gif = (
+                        prerendered[2]
+                        if prerendered and prerendered[:2] == (medal["icon"], tmpl)
+                        else None
+                    )
+                    _cache_animation(conn, medal_id, medal["icon"], tmpl, gif=gif)
+                    self._animation_cache.pop(medal["number"], None)
                 affected = 1
             elif action == "grant":
                 conn.execute("UPDATE medals SET enabled=1 WHERE id=?", (medal_id,))
@@ -521,6 +598,7 @@ class MedalService:
                     "DELETE FROM medal_awards WHERE medal_id=?", (medal_id,)
                 ).rowcount
                 if action == "delete":
+                    self._animation_cache.pop(medal["number"], None)
                     conn.execute(
                         "DELETE FROM medal_revocations WHERE medal_id=?", (medal_id,)
                     )

@@ -2,6 +2,7 @@
 from __future__ import annotations
 import copy, math, os
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from PIL import Image,ImageDraw,ImageFilter,ImageColor,ImageChops
 if __package__:
     from . import profile_theme as theme
@@ -33,6 +34,14 @@ NEXT_CARD_HEIGHT = 312
 NEXT_CARD_STEP = 330
 NEXT_NOTE_HEIGHT = 88
 DIFFICULTY_ASSETS = {4: 'oni', 5: 'ura'}
+MAX_SYNC_CHANGE_ITEMS = 24
+
+
+def _parse_iso_dt(value):
+    text = str(value or "")
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    return datetime.fromisoformat(text)
 
 
 def recommendation_routes(item):
@@ -79,9 +88,7 @@ def next_plays_height(count):
     return math.ceil(count / 2) * NEXT_CARD_STEP - (NEXT_CARD_STEP - NEXT_CARD_HEIGHT) + NEXT_NOTE_HEIGHT
 
 def asset(im, name, x, y, w, h):
-    a = Image.open(ASSETS / (name + '.png')).convert('RGBA')
-    a = a.crop(a.getchannel('A').getbbox())
-    a.thumbnail((round(w), round(h)), Image.Resampling.LANCZOS)
+    a = theme.load_asset_sprite(name, round(w), round(h), 100)
     im.alpha_composite(a, (round(x + (w - a.width) / 2), round(y + (h - a.height) / 2)))
 
 def grade_ratio(current, full):
@@ -125,19 +132,25 @@ def score_pair(im, current, full, cx, y, size=20, full_digits=2, align='center')
     return x + font.getlength(left)
 
 
-def rainbow_border(im, x, y, w, h):
+@lru_cache(maxsize=8)
+def _rainbow_border_sprite(w, h):
     pad = 16
     size = (w + 2 * pad, h + 2 * pad)
     outline = Image.new('L', size)
     d = ImageDraw.Draw(outline)
     d.rounded_rectangle((pad, pad, pad + w - 1, pad + h - 1), radius=16, outline=255, width=2)
     glow = outline.filter(ImageFilter.GaussianBlur(4)).point(lambda q: round(q * 0.52))
-    layer = theme.gradient(size, theme.RAINBOW)
-    layer.putalpha(glow)
-    im.alpha_composite(layer, (x - pad, y - pad))
-    layer = theme.gradient(size, theme.RAINBOW)
-    layer.putalpha(outline.point(lambda q: round(q * 0.78)))
-    im.alpha_composite(layer, (x - pad, y - pad))
+    canvas = theme.gradient(size, theme.RAINBOW)
+    canvas.putalpha(glow)
+    sharp = theme.gradient(size, theme.RAINBOW)
+    sharp.putalpha(outline.point(lambda q: round(q * 0.78)))
+    canvas.alpha_composite(sharp)
+    return canvas
+
+
+def rainbow_border(im, x, y, w, h):
+    pad = 16
+    im.alpha_composite(_rainbow_border_sprite(int(w), int(h)), (x - pad, y - pad))
 
 def corner_tag(im, index, x, y):
     scale = 4
@@ -165,13 +178,21 @@ def corner_tag(im, index, x, y):
     tag.putalpha(ImageChops.multiply(triangle, corner))
     im.alpha_composite(tag.resize((width, height), Image.Resampling.LANCZOS), (x, y))
 
-def judgment_icon(im, name, x, y, height=32):
-    a = Image.open(ASSETS / (name + '.png')).convert('RGBA')
-    a = a.crop(a.getchannel('A').getbbox())
+@lru_cache(maxsize=16)
+def _judgment_icon_sprite(name, height):
+    with Image.open(ASSETS / (name + '.png')) as src:
+        a = src.convert('RGBA')
+    bounds = a.getchannel('A').getbbox()
+    if bounds:
+        a = a.crop(bounds)
     width = round(a.width * height / a.height)
-    a = a.resize((width, height), Image.Resampling.LANCZOS)
+    return a.resize((width, height), Image.Resampling.LANCZOS)
+
+
+def judgment_icon(im, name, x, y, height=32):
+    a = _judgment_icon_sprite(name, int(height))
     im.alpha_composite(a, (round(x), round(y)))
-    return (width, height)
+    return (a.width, a.height)
 
 def card_score_rank(row):
     try:
@@ -213,12 +234,14 @@ def sync_changes_height(changes):
     if changes is None:
         return 0
     items = changes["items"]
+    visible = items[:MAX_SYNC_CHANGE_ITEMS]
     rows_height = (
-        sum(sync_pair_step(items[i : i + 2]) for i in range(0, len(items), 2))
-        if items
+        sum(sync_pair_step(visible[i : i + 2]) for i in range(0, len(visible), 2))
+        if visible
         else 72
     )
-    return 98 + rows_height + 42
+    overflow_height = 56 if len(items) > MAX_SYNC_CHANGE_ITEMS else 0
+    return 98 + rows_height + overflow_height + 42
 
 
 def card_rating_text(row):
@@ -272,7 +295,7 @@ def card(im, row, index, x, y, w=420, h=244, change=None):
         xx = x + (24, 157, 282)[j]
         judgment_icon(im, icon, xx, y + 105, 32)
         txt(
-            ImageDraw.Draw(im),
+            d,
             f"{int(row.get(key) or 0):,}",
             x + (128, 259, 400)[j],
             y + 109,
@@ -280,7 +303,6 @@ def card(im, row, index, x, y, w=420, h=244, change=None):
             INK,
             align="right",
         )
-    d = ImageDraw.Draw(im)
     d.line((x + 20, y + 146, x + w - 20, y + 146), fill="#ddd9e1", width=1)
     ceiling = card_rating_ceiling(row)
     txt(d, "单谱 Rating", x + 24, y + 155, 15, MUTED)
@@ -419,9 +441,9 @@ class ProfileRenderer:
         for (rank, col, y) in [(8, 2, 158), (5, 0, 229), (6, 1, 229), (7, 2, 229), (2, 0, 300), (3, 1, 300), (4, 2, 300)]:
             x = columns[col]
             asset(im, f'rank-{rank}', x, y, 66, 62)
-            txt(ImageDraw.Draw(im), ranks[rank], x + 237, y + 16, 37, INK, True, 'right')
+            txt(d, ranks[rank], x + 237, y + 16, 37, INK, True, 'right')
             draw_delta_badge(
-                ImageDraw.Draw(im),
+                d,
                 deltas.get(f"rank:{rank}"),
                 x + 244,
                 y - 7,
@@ -433,9 +455,9 @@ class ProfileRenderer:
         for (col, state) in enumerate(('clear', 'fc', 'ap')):
             x = columns[col]
             theme.asset(im, 'crown-' + state, x + 3, 382, 60, 60)
-            txt(ImageDraw.Draw(im), states[state], x + 237, 397, 37, INK, True, 'right')
+            txt(d, states[state], x + 237, 397, 37, INK, True, 'right')
             draw_delta_badge(
-                ImageDraw.Draw(im),
+                d,
                 deltas.get(f"crown:{state}"),
                 x + 244,
                 375,
@@ -444,7 +466,6 @@ class ProfileRenderer:
                 base_color=INK,
                 digits=0,
             )
-        d = ImageDraw.Draw(im)
         txt(d, f'已玩 {len(rows):,}', 512, 451, 17, MUTED)
         footer = [
             (f"未通过 {states['none']}", deltas.get("crown:none")),
@@ -584,14 +605,15 @@ class ProfileRenderer:
         source = changes.get("source", "")
         if changes.get("changedAt"):
             try:
-                changed_at = datetime.fromisoformat(changes["changedAt"])
+                changed_at = _parse_iso_dt(changes["changedAt"])
             except (TypeError, ValueError):
                 pass
             else:
                 local_time = changed_at.astimezone(timezone(timedelta(hours=8)))
                 source = f"{source} · {local_time:%Y.%m.%d %H:%M}"
+        d = ImageDraw.Draw(im)
         theme.section(
-            ImageDraw.Draw(im),
+            d,
             "03 / SYNC CHANGES",
             "最近一次成绩变化",
             y,
@@ -599,7 +621,6 @@ class ProfileRenderer:
         )
         top = y + 98
         if not items:
-            d = ImageDraw.Draw(im)
             box(d, 70, top, 1300, 72)
             note = "暂无单曲最高分或单曲 Rating 变化。"
             if not changes["baseline"]:
@@ -609,13 +630,13 @@ class ProfileRenderer:
             elif not changes.get("ratingBaseline"):
                 note = "最高分无变化。玩家 Rating 基线已建立，有变化时将显示升降。"
             txt(d, note, 94, top + 24, 22, MUTED)
+        visible = items[:MAX_SYNC_CHANGE_ITEMS]
         yy = top
-        for start in range(0, len(items), 2):
-            pair = items[start : start + 2]
+        for start in range(0, len(visible), 2):
+            pair = visible[start : start + 2]
             step = sync_pair_step(pair)
             for i, row in enumerate(pair):
                 x = 70 + i * 665
-                d = ImageDraw.Draw(im)
                 box(d, x, yy, 635, step - 14)
                 difficulty = "里" if row["level"] == 5 else "鬼"
                 txt(
@@ -650,6 +671,18 @@ class ProfileRenderer:
                     )
                     txt(d, value, x + 611, yy + 89, 19, color, True, "right")
             yy += step
+        hidden = len(items) - len(visible)
+        if hidden > 0:
+            box(d, 70, yy, 1300, 44, "#f4f2eb", LINE, 10)
+            txt(
+                d,
+                f"仅展示前 {len(visible)} 条重要变化，其余 {hidden} 条已省略。",
+                720,
+                yy + 11,
+                18,
+                MUTED,
+                align="center",
+            )
 
     def next_plays(self, im, y, count=8):
         items = self.improvement["items"][:count]
@@ -766,7 +799,11 @@ class ProfileRenderer:
         txt(d, "RTLINK / PROFILE", 170, 65, 19, RED)
         txt(
             d,
-            f"PLAYER {self.data['playerId']} · {self.data['serverLabel']}",
+            theme.ellipsize(
+                f"PLAYER {self.data['playerId']} · {self.data['serverLabel']}",
+                760,
+                22,
+            ),
             1370,
             54,
             22,
@@ -827,7 +864,19 @@ class ProfileRenderer:
         im = Image.new('RGBA', (1440, height), PAPER)
         d = ImageDraw.Draw(im)
         txt(d, '配置评分 · 完整详情', 70, 48, 37, INK, True)
-        txt(d, f"PLAYER {self.data['playerId']} · {self.data['serverLabel']}", 1370, 57, 20, MUTED, align='right')
+        txt(
+            d,
+            theme.ellipsize(
+                f"PLAYER {self.data['playerId']} · {self.data['serverLabel']}",
+                760,
+                20,
+            ),
+            1370,
+            57,
+            20,
+            MUTED,
+            align='right',
+        )
         note = '当前评分 / 理论满分；颜色按评价比例划分。样本为计分样本 / 库内谱面。' if data.get('available') else '配置资源不可用或与谱面库不匹配，请更新完整插件资源后重新同步。'
         txt(d, note, 70, 110, 22, MUTED)
         cells = {c['key']: c for c in data['cells']}
@@ -875,7 +924,7 @@ class ProfileRenderer:
     def history_panels(self, im, y):
         """All configurations on a shared time axis; missing samples break lines."""
         history = self.data['history']
-        times = [datetime.fromisoformat(row['captured_at']).timestamp() for row in history]
+        times = [_parse_iso_dt(row['captured_at']).timestamp() for row in history]
         span = max(1e-6, times[-1] - times[0])
         snapshots = [{c['key']: c.get('score') for c in row['payload']['configurations']['cells']} for row in history]
         d = ImageDraw.Draw(im)

@@ -47,7 +47,7 @@
 #leaderboard-progress-period{max-width:172px}
 .leaderboard-plans{display:grid;gap:16px}
 .leaderboard-plan{min-inline-size:0;margin:0;padding:12px 16px 16px;border:1px solid var(--line);border-radius:10px}
-.leaderboard-plan legend{color:var(--ink);font-size:14px;font-weight:650;padding:0 6px}
+.leaderboard-plan legend{color:inherit;font-size:14px;font-weight:650;padding:0 6px}
 .leaderboard-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
 .leaderboard-plan .leaderboard-actions{justify-content:space-between;margin-bottom:12px}
 .leaderboard-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(172px,100%),1fr));align-items:start;gap:12px}
@@ -117,7 +117,10 @@ span.medal-image{display:grid;place-items:center;border-radius:50%;color:var(--a
 }
 #medal-dialog{width:min(520px,calc(100% - 32px));overflow-wrap:anywhere}
 #medal-animation-dialog{width:min(440px,calc(100% - 32px));overflow-wrap:anywhere}
-#medal-users-dialog{width:min(520px,calc(100% - 32px));overflow-wrap:anywhere}
+#medal-users-dialog,#confirm-dialog{width:min(520px,calc(100% - 32px));overflow-wrap:anywhere}
+#confirm-dialog form{display:grid;gap:16px}
+#confirm-dialog p{font-size:14px;line-height:1.8}
+#confirm-dialog .actions{justify-content:end}
 #medal-dialog fieldset,#medal-animation-fields,#medal-users-controls{border:0;padding:0;margin:0;min-width:0}
 #medal-form,#medal-fields,#medal-animation-form,#medal-animation-fields,#medal-users-controls,#medal-user-form{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
 #medal-form,#medal-animation-form,#medal-users-controls{margin-top:20px}

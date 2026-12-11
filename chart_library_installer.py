@@ -64,7 +64,7 @@ class ChartLibraryInstaller:
                 raise ValueError("catalog hash")
             for key in ("archiveBytes", "unpackedBytes"):
                 if (
-                    not isinstance(self.spec[key], int)
+                    type(self.spec[key]) is not int
                     or not 0 < self.spec[key] < 512 * 1048576
                 ):
                     raise ValueError("release size")
@@ -164,6 +164,7 @@ class ChartLibraryInstaller:
                 await self._task
             except asyncio.CancelledError:
                 pass
+        self._state = "closed"
 
     async def _worker(self, function, *args):
         # Do not remove temp files while a cancelled to_thread worker still uses
@@ -225,20 +226,30 @@ class ChartLibraryInstaller:
                 raise InstallError(
                     f"分析库下载失败（HTTP {response.status}）；请确认数据包已发布或配置可用镜像。"
                 )
-            if urlsplit(self.url).scheme == "https" and response.url.scheme != "https":
+            if urlsplit(self.url).scheme == "https" and (
+                response.url.scheme != "https"
+                or any(hop.url.scheme != "https" for hop in response.history)
+            ):
                 raise InstallError("分析库下载发生不安全的协议降级。")
             if (
                 response.content_length is not None
                 and response.content_length != self.spec["archiveBytes"]
             ):
                 raise InstallError("分析库下载大小与发布清单不符。")
-            with destination.open("xb") as stream:
+
+            def _write_chunk(stream, chunk):
+                digest.update(chunk)
+                stream.write(chunk)
+
+            stream = await asyncio.to_thread(destination.open, "xb")
+            try:
                 async for chunk in response.content.iter_chunked(256 * 1024):
                     self._downloaded += len(chunk)
                     if self._downloaded > self.spec["archiveBytes"]:
                         raise InstallError("分析库下载超过发布清单大小。")
-                    digest.update(chunk)
-                    stream.write(chunk)
+                    await asyncio.to_thread(_write_chunk, stream, chunk)
+            finally:
+                await asyncio.to_thread(stream.close)
         if (
             self._downloaded != self.spec["archiveBytes"]
             or digest.hexdigest() != self.spec["archiveSha256"]
@@ -269,6 +280,8 @@ class ChartLibraryInstaller:
                 raise InstallError("分析库压缩包包含非预期路径或重复文件。")
             if sum(item.file_size for item in entries) != self.spec["unpackedBytes"]:
                 raise InstallError("分析库解压体积与发布清单不符。")
+            copied_total = 0
+            max_unpacked = self.spec["unpackedBytes"]
             for item in entries:
                 if (
                     item.is_dir()
@@ -279,7 +292,16 @@ class ChartLibraryInstaller:
                 target = temporary / item.filename
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with archive.open(item) as source, target.open("xb") as output:
-                    shutil.copyfileobj(source, output, length=1024 * 1024)
+                    while True:
+                        chunk = source.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        copied_total += len(chunk)
+                        if copied_total > max_unpacked:
+                            raise InstallError("分析库解压体积超过发布清单。")
+                        output.write(chunk)
+            if copied_total != max_unpacked:
+                raise InstallError("分析库解压体积与发布清单不符。")
         directory = temporary / "chart_library" / "versions" / build_id
         pointer = json.loads((temporary / "chart_library/current.json").read_bytes())
         if pointer != {"buildId": build_id}:
@@ -288,7 +310,10 @@ class ChartLibraryInstaller:
         return directory
 
     def _verify_generation(self, directory):
-        manifest = json.loads((directory / "manifest.json").read_bytes())
+        manifest_path = directory / "manifest.json"
+        if manifest_path.is_symlink():
+            raise InstallError("分析库清单路径无效。")
+        manifest = json.loads(manifest_path.read_bytes())
         if (
             manifest.get("schemaVersion") != 1
             or manifest.get("buildId") != self.spec["buildId"]
@@ -345,10 +370,14 @@ class ChartLibraryInstaller:
         else:
             directory.rename(destination)
         pointer = self.root / ("current." + uuid.uuid4().hex + ".tmp")
-        pointer.write_text(
-            json.dumps({"buildId": self.spec["buildId"]}), encoding="utf-8"
-        )
-        pointer.replace(self.root / "current.json")
+        try:
+            pointer.write_text(
+                json.dumps({"buildId": self.spec["buildId"]}), encoding="utf-8"
+            )
+            pointer.replace(self.root / "current.json")
+        except Exception:
+            pointer.unlink(missing_ok=True)
+            raise
 
     async def _run(self, force):
         temporary = None
@@ -357,7 +386,7 @@ class ChartLibraryInstaller:
             if force:
                 self.library.invalidate()
             current = await self._worker(self.library.status)
-            if (not force and not self.url and current.get("configurationIndexVersion")
+            if (not force and not self._prefer_download and current.get("configurationIndexVersion")
                     and current.get("configurationSourceBuildId") == self.spec["buildId"]):
                 self._state = "ready"
                 self._pointer_signature = self._signature()

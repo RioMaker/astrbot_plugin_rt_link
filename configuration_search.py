@@ -89,7 +89,7 @@ def _pattern_reference(source, args):
     start = bisect.bisect_left(notes["taps"], measure, key=lambda tap: tap[0])
     start += args.get("start_tap", 1) - 1
     count = args.get("notes", 8)
-    if start + count > len(colors) or notes["taps"][start][0] != measure:
+    if start < 0 or start + count > len(colors) or notes["taps"][start][0] != measure:
         raise ValueError("参考位置超出谱面，或该小节没有足够的起始击打。")
     context = describe_window(colors, notes, start, count, profile is not None)
     return (
@@ -127,23 +127,35 @@ def _windows(colors, pattern, max_changes):
 
 @lru_cache(maxsize=512)
 def _beat_log(gap):
-    return math.log2(float(Fraction(gap)))
+    value = float(Fraction(gap))
+    return math.log2(value) if value > 0 else float("-inf")
 
 
 @lru_cache(maxsize=32768)
 def _shape_distance(observed, expected):
-    return sum(
-        abs(_beat_log(a) - _beat_log(b)) for a, b in zip(observed, expected)
-    ) / len(expected)
+    if not expected:
+        return 0.0
+    total = 0.0
+    for a, b in zip(observed, expected):
+        la, lb = _beat_log(a), _beat_log(b)
+        if not (math.isfinite(la) and math.isfinite(lb)):
+            return float("inf")
+        total += abs(la - lb)
+    return total / len(expected)
 
 
 def _time_distance(observed, expected):
-    return sum(abs(math.log2(a / b)) for a, b in zip(observed, expected)) / len(
-        expected
-    )
+    if not expected:
+        return 0.0
+    total = 0.0
+    for a, b in zip(observed, expected):
+        if a <= 0 or b <= 0:
+            return float("inf")
+        total += abs(math.log2(a / b))
+    return total / len(expected)
 
 
-def _patterns(library, rows, args, source, similar):
+def _patterns(library, db, rows, args, source, similar):
     pattern, gaps, target_times, origin, reference = _pattern_reference(source, args)
     gaps = tuple(gaps)
     count = len(pattern)
@@ -165,6 +177,15 @@ def _patterns(library, rows, args, source, similar):
                 if changes > max_changes:
                     continue
                 if notes is None:
+                    if blob is None:
+                        note_row = db.execute(
+                            "SELECT notes FROM configuration_routes "
+                            "WHERE chart_key=? AND route=?",
+                            (key, route),
+                        ).fetchone()
+                        if note_row is None or note_row[0] is None:
+                            break
+                        blob = note_row[0]
                     notes = load_notes(blob)
                 actual = tuple(notes["gaps"][start : start + count - 1])
                 if not similar and actual != gaps:
@@ -185,6 +206,8 @@ def _patterns(library, rows, args, source, similar):
                         ):
                             continue
                         speed = _time_distance(seconds, target_times)
+                        if not math.isfinite(speed):
+                            speed = None
                 if target_times is not None and speed is None:
                     continue
                 distance = round(2 * changes / count + shape + 0.65 * (speed or 0), 6)
@@ -238,42 +261,55 @@ def _difficulty(library, rows, args, source):
     reference_ids = set(candidate["songIds"])
     variant_suffix = r" #(oni|edit) block [0-9]+ \(stars [0-9.]+\)$"
     source_path = re.sub(variant_suffix, "", candidate["variant"])
-    ranked = []
-    for row in rows:
-        other = library._candidate(row[:6])
-        if (
-            candidate["chartKey"] == other["chartKey"]
-            or reference_ids.intersection(other["songIds"])
-            or source_path == re.sub(variant_suffix, "", other["variant"])
-        ):
-            continue
-        other_route, _, _, metrics, other_warnings = row[6:]
-        if metrics is None:
-            continue
-        metrics = json.loads(metrics)
-        sums, total_weight = 0.0, 0.0
-        for field, _, weight in PROFILE_FIELDS:
-            a, b = profile[field], metrics[field]
-            if a is None or b is None:
+    def candidates():
+        for row in rows:
+            other = library._candidate(row[:6])
+            if (
+                candidate["chartKey"] == other["chartKey"]
+                or reference_ids.intersection(other["songIds"])
+                or source_path == re.sub(variant_suffix, "", other["variant"])
+            ):
                 continue
-            if field == "colorSwitchRate":
-                delta = abs(a - b)
-            else:
-                smoothing = 0.01
-                delta = abs(math.log2((a + smoothing) / (b + smoothing)))
-            sums += weight * delta
-            total_weight += weight
-        distance = round(sums / total_weight, 6)
-        ranked.append(
-            {
-                **_label(other, other_route, json.loads(other_warnings)),
-                "distance": distance,
-                "profile": metrics,
-            }
-        )
-    ranked.sort(key=lambda item: (item["distance"], item["chartKey"], item["route"]))
+            other_route, _, _, metrics, other_warnings = row[6:]
+            if metrics is None:
+                continue
+            metrics = json.loads(metrics)
+            sums, total_weight = 0.0, 0.0
+            for field, _, weight in PROFILE_FIELDS:
+                a, b = profile[field], metrics[field]
+                if a is None or b is None:
+                    continue
+                if field == "colorSwitchRate":
+                    delta = abs(a - b)
+                else:
+                    smoothing = 0.01
+                    delta = abs(math.log2((a + smoothing) / (b + smoothing)))
+                sums += weight * delta
+                total_weight += weight
+            if total_weight <= 0:
+                continue
+            distance = round(sums / total_weight, 6)
+            yield (
+                (distance, other["chartKey"], other_route),
+                other,
+                other_route,
+                other_warnings,
+                metrics,
+            )
+
+    selected = heapq.nsmallest(
+        args.get("limit", 5), candidates(), key=lambda item: item[0]
+    )
+    items = [
+        {
+            **_label(other, other_route, json.loads(other_warnings)),
+            "distance": key_tuple[0],
+            "profile": metrics,
+        }
+        for key_tuple, other, other_route, other_warnings, metrics in selected
+    ]
     return {
-        "items": ranked[: args.get("limit", 5)],
+        "items": items,
         "reference": {
             **_label(candidate, route, json.loads(warnings), duplicate),
             "profile": profile,
@@ -303,15 +339,16 @@ def search(library, actions):
                     }
                     for _ in actions
                 ]
-            # An open read-only connection pins this immutable generation.
+            # Keep the generation pinned under library._lock so concurrent
+            # repairs cannot hit Windows rename PermissionError.
             connection = sqlite3.connect(
                 library._db_path.as_uri() + "?mode=ro", uri=True
             )
-        with closing(connection) as db:
-            return [
-                _search_action(library, db, common, action, args)
-                for action, args in actions
-            ]
+            with closing(connection) as db:
+                return [
+                    _search_action(library, db, common, action, args)
+                    for action, args in actions
+                ]
     except (OSError, KeyError, ValueError, sqlite3.Error, zlib.error):
         return [
             {
@@ -335,7 +372,7 @@ def _search_action(library, db, common, action, args):
         if error:
             return {**common, **error}
     level = args.get("match_level", 0)
-    pattern_fields = "'',NULL" if action == "near_difficulty" else "r.colors,r.notes"
+    pattern_fields = "'',NULL" if action == "near_difficulty" else "r.colors,NULL"
     rows = db.execute(
         "SELECT c.key,c.title,c.title_ja,c.level,c.song_ids,c.relative_path,"
         f"r.route,{pattern_fields},r.profile,r.warnings "
@@ -343,12 +380,14 @@ def _search_action(library, db, common, action, args):
         "WHERE r.duplicate_of IS NULL AND (?=0 OR c.level=?)",
         (level, level),
     )
+    if action != "near_difficulty":
+        rows = rows.fetchall()
     try:
         if action == "near_difficulty":
             result = _difficulty(library, rows, args, source)
         else:
             result = _patterns(
-                library, rows, args, source, action == "similar_configuration"
+                library, db, rows, args, source, action == "similar_configuration"
             )
     except ValueError as error:
         return {**common, "status": "invalid_argument", "message": str(error)}

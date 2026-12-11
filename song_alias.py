@@ -26,8 +26,8 @@ from pathlib import Path
 
 ALIAS_SCHEMA_VERSION = 1
 
-# 常见繁体 / 异体字折算（曲名与段位名都会出现）。
-TRADITIONAL_MAP = str.maketrans({
+# 常见繁体 / 异体字折算 + 片假名折平假名（单次 C 级 translate 完成）。
+_TRADITIONAL_PAIRS = {
     "晩": "晚",
     "鈍": "钝", "兩": "两", "驢": "驴", "蘿": "萝", "蔔": "卜", "闊": "阔", "塊": "块",
     "級": "级", "達": "达", "國": "国", "臺": "台", "號": "号", "龍": "龙",
@@ -59,47 +59,46 @@ TRADITIONAL_MAP = str.maketrans({
     "項": "项", "順": "顺", "須": "须", "預": "预", "頭": "头", "題": "题",
     "願": "愿", "類": "类", "風": "风", "飛": "飞", "餘": "余", "馬": "马",
     "驗": "验", "體": "体", "魚": "鱼", "鳥": "鸟", "黨": "党", "齊": "齐",
-    "陸": "陆", "島": "岛", "嶋": "岛", "灣": "湾", "關": "关", "燈": "灯",
+    "陸": "陆", "島": "岛", "嶋": "岛", "灣": "湾", "燈": "灯",
     # 日本新字体 ↔ 中文简体（同一首歌的日文写法与国服写法常差在这些字上）
-    "観": "观", "顏": "颜", "顔": "颜", "譚": "谭", "剣": "剑", "検": "检",
+    "観": "观", "顔": "颜", "譚": "谭", "剣": "剑", "検": "检",
     "権": "权", "沢": "泽", "択": "择", "訳": "译", "駅": "驿", "浜": "滨",
     "蔵": "藏", "臓": "脏", "醸": "酿", "畳": "叠", "縄": "绳", "焼": "烧",
     "収": "收", "獣": "兽", "舎": "舍", "実": "实", "児": "儿", "歯": "齿",
     "剰": "剩", "経": "经", "県": "县", "険": "险", "蛍": "萤", "齢": "龄",
     "亀": "龟", "遅": "迟", "穂": "穗", "悪": "恶", "圧": "压", "圏": "圈",
     "堅": "坚", "寛": "宽", "対": "对", "帯": "带", "帰": "归", "廃": "废",
-    "抜": "拔", "拠": "据", "拡": "扩", "摂": "摄", "断": "断", "昼": "昼",
-    "楼": "楼", "欧": "欧", "浄": "净", "済": "济", "絵": "绘", "続": "续",
+    "抜": "拔", "拠": "据", "拡": "扩", "摂": "摄",
+    "浄": "净", "済": "济", "絵": "绘", "続": "续",
     "総": "总", "薬": "药", "覧": "览", "証": "证", "読": "读", "誰": "谁",
     "貯": "贮", "賛": "赞", "転": "转", "郷": "乡", "酔": "醉", "鉄": "铁",
-    "銭": "钱", "錬": "炼", "雑": "杂", "静": "静", "髪": "发", "黄": "黄",
+    "銭": "钱", "錬": "炼", "雑": "杂", "髪": "发",
     # 国服曲名里也常混入日文字形（例如「天体観測」），这些折算让简中输入也能命中
     "測": "测", "戦": "战", "変": "变", "気": "气", "撃": "击", "殺": "杀",
-    "桜": "樱", "黒": "黑", "鏡": "镜", "縁": "缘", "芸": "艺", "覚": "觉",
+    "桜": "樱", "鏡": "镜", "縁": "缘", "芸": "艺", "覚": "觉",
     "説": "说", "単": "单", "団": "团", "広": "广", "応": "应", "壊": "坏",
     "満": "满", "歴": "历", "涙": "泪", "戸": "户", "弐": "贰", "悩": "恼",
     "拝": "拜", "掛": "挂", "採": "采", "斉": "齐", "糸": "丝", "縦": "纵",
     "繋": "系", "罰": "罚", "聴": "听", "腸": "肠", "舗": "铺", "荘": "庄",
     "菓": "果", "講": "讲", "謎": "谜", "販": "贩", "贈": "赠", "軽": "轻",
     "醜": "丑", "録": "录", "陥": "陷", "霊": "灵", "駆": "驱", "鳴": "鸣",
-})
+}
+_KANA_PAIRS = {chr(code): chr(code - 0x60) for code in range(ord("ァ"), ord("ヶ") + 1)}
+TRADITIONAL_MAP = str.maketrans(_TRADITIONAL_PAIRS)
+_NORMALIZE_MAP = str.maketrans({**_TRADITIONAL_PAIRS, **_KANA_PAIRS})
 
-_PUNCT_RE = re.compile(r"[^0-9a-z一-龥ぁ-んァ-ヶ]+")
+# 保留平假名至 ゖ（含 ゔ / ゕ / ゖ，避免 ヴ / ヵ / ヶ 折算后被删掉）。
+_PUNCT_RE = re.compile(r"[^0-9a-z一-龥ぁ-ゖァ-ヶ]+")
 
 
 def _fold_kana(text: str) -> str:
     """片假名折成平假名：让「ドンカマ2000」与「どんかま2000」落到同一个 key。"""
-    return "".join(
-        chr(ord(char) - 0x60) if "ァ" <= char <= "ヶ" else char
-        for char in text
-    )
+    return text.translate(str.maketrans(_KANA_PAIRS))
 
 
 def normalize(value) -> str:
     """曲名归一化 key：NFKC、大小写折叠、片假名折平假名、繁简折算、去空白与标点。"""
-    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
-    text = _fold_kana(text)
-    text = text.translate(TRADITIONAL_MAP)
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold().translate(_NORMALIZE_MAP)
     key = _PUNCT_RE.sub("", text)
     if not key:
         # Symbol-only titles such as +♂ are actual songs. Encode symbols into
@@ -202,11 +201,19 @@ def names_of(alias_data: dict | None, song_no, level=None) -> list:
         item = songs.get(f"{song_no}|{level}")
         if item:
             return list(item["names"]) + list(item["aliases"])
+    song_index = alias_data.get("song_index")
+    if isinstance(song_index, dict):
+        indexed = song_index.get(str(song_no))
+        if indexed is not None:
+            return list(indexed)
     names: list[str] = []
+    seen: set[str] = set()
+    prefix = f"{song_no}|"
     for key, item in songs.items():
-        if key.partition("|")[0] == str(song_no):
+        if key.startswith(prefix):
             for value in item["names"] + item["aliases"]:
-                if value not in names:
+                if value not in seen:
+                    seen.add(value)
                     names.append(value)
     return names
 
@@ -286,17 +293,23 @@ def match_names(alias_data: dict | None, text) -> set:
 def build_alias_index(alias_data: dict | None, extra: dict | None = None) -> dict:
     """给检索层用的 {song_no: [别名...]}：内置别名 + 用户提交的已审别名。"""
     index: dict[int, list[str]] = {}
+    seen_by_song: dict[int, set[str]] = {}
     for song_no, names in ((alias_data or {}).get("song_index") or {}).items():
-        index.setdefault(int(song_no), [])
+        key = int(song_no)
+        bucket = index.setdefault(key, [])
+        seen = seen_by_song.setdefault(key, set())
         for name in names:
-            if name not in index[int(song_no)]:
-                index[int(song_no)].append(name)
+            if name not in seen:
+                seen.add(name)
+                bucket.append(name)
     for alias, song_no in (extra or {}).items():
         try:
             key = int(song_no)
         except (TypeError, ValueError):
             continue
-        index.setdefault(key, [])
-        if alias not in index[key]:
-            index[key].append(alias)
+        bucket = index.setdefault(key, [])
+        seen = seen_by_song.setdefault(key, set())
+        if alias not in seen:
+            seen.add(alias)
+            bucket.append(alias)
     return index

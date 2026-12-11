@@ -2,6 +2,9 @@
 
 import asyncio
 import re
+import time
+from calendar import monthrange
+from collections import OrderedDict
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -27,6 +30,10 @@ else:
 RENDERERS = {"progress": render_progress_leaderboard}
 GROUP_ID = r"[1-9][0-9]{0,18}"
 MAX_AVATAR_BYTES = 256 * 1024
+MAX_LEADERBOARD_PAGES = 4
+AVATAR_CACHE_TTL = 1800
+AVATAR_CACHE_MAX = 512
+_AVATAR_CACHE: OrderedDict[str, tuple[float, bytes]] = OrderedDict()
 LEADERBOARD_ENABLED_DEFAULT = True
 PROGRESS_PERIODS = ("day", "week", "month")
 DEFAULT_PROGRESS_PERIOD = "month"
@@ -78,6 +85,7 @@ def progress_query_window(period, text, now):
         return progress_window(period, now)
 
     year, month, day = now.year, now.month, 1 if period == "month" else now.day
+    day_explicit = False
     try:
         chinese = re.fullmatch(
             r"(?:(\d{4})年)?(?:(\d{1,2})月)?(?:(\d{1,2})[日号])?", text
@@ -85,6 +93,7 @@ def progress_query_window(period, text, now):
         if chinese:
             y, m, d = chinese.groups()
             year, month, day = int(y or year), int(m or month), int(d or day)
+            day_explicit = d is not None
         else:
             if re.fullmatch(r"\d{6}(?:\d{2})?", text):
                 text = "-".join(filter(None, (text[:4], text[4:6], text[6:])))
@@ -94,17 +103,22 @@ def progress_query_window(period, text, now):
             if full:
                 y, m, d = full.groups()
                 year, month, day = int(y), int(m or month), int(d or day)
+                day_explicit = d is not None
             elif short:
                 month, day = map(int, short.groups())
+                day_explicit = True
             elif re.fullmatch(r"\d{1,2}", text):
                 if period == "month":
                     month = int(text)
                 else:
                     day = int(text)
+                    day_explicit = True
             else:
                 raise ValueError
-        if year < 2:
+        if year < 2 or not 1 <= month <= 12:
             raise ValueError
+        if not day_explicit:
+            day = min(day, monthrange(year, month)[1])
         target = now.replace(year=year, month=month, day=day)
         start, end = progress_window(period, target)
     except (ValueError, OverflowError) as error:
@@ -308,7 +322,7 @@ def _rank_progress(db, bindings, members, server, start, end, default_server, *,
         if (binding.get("server") or default_server) != server:
             continue
         player_id = str(binding.get("player_id") or "")
-        if not re.fullmatch(r"[0-9]{1,20}", player_id):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", player_id):
             continue
         snapshots = db.get_rating_progress_snapshots(
             owner, player_id, server, start_at, end_at
@@ -325,9 +339,10 @@ def _rank_progress(db, bindings, members, server, start, end, default_server, *,
     by_player = {}
     for entry in rows:
         by_player.setdefault(entry.player_id, entry)
-    ranked = [entry for entry in by_player.values() if entry.ranked]
+    ranked = [entry for entry in by_player.values() if entry.ranked][:LIMIT]
     unranked = [entry for entry in by_player.values() if not entry.ranked]
-    return ranked[:LIMIT] + unranked
+    max_unranked = max(0, LIMIT * MAX_LEADERBOARD_PAGES - len(ranked))
+    return ranked + unranked[:max_unranked]
 
 
 def _onebot_adapters(context):
@@ -404,11 +419,20 @@ async def _group_members(context, schedule):
     adapter = context.get_platform_inst(schedule.platform_id)
     if adapter is None or adapter.meta().name != "aiocqhttp":
         raise ValueError("找不到目标会话的 OneBot 平台实例。")
-    rows = await _onebot_data(
-        adapter.get_client(),
-        "get_group_member_list",
-        group_id=int(schedule.group_id),
-    )
+    client = adapter.get_client()
+    accounts = onebot_accounts(client)
+    rows = None
+    for params in accounts:
+        candidate = await _onebot_data(
+            client,
+            "get_group_member_list",
+            timeout=10,
+            group_id=int(schedule.group_id),
+            **params,
+        )
+        if isinstance(candidate, list):
+            rows = candidate
+            break
     if not isinstance(rows, list):
         raise TypeError("群成员接口未返回列表。")
     members = {}
@@ -445,19 +469,45 @@ async def _avatar_bytes(session, owner):
 async def _load_avatars(entries):
     if not entries:
         return {}
-    async with aiohttp.ClientSession(
-        connector=aiohttp.TCPConnector(limit=6),
-        timeout=aiohttp.ClientTimeout(total=8),
-    ) as session:
-        avatars = await asyncio.gather(
-            *(_avatar_bytes(session, entry.owner) for entry in entries),
-            return_exceptions=True,
-        )
-    return {
-        entry.owner: image
-        for entry, image in zip(entries, avatars)
-        if isinstance(image, bytes) and image
-    }
+    now = time.monotonic()
+    result = {}
+    missing = []
+    seen = set()
+    for entry in entries:
+        owner = entry.owner
+        if owner in seen:
+            continue
+        seen.add(owner)
+        cached = _AVATAR_CACHE.get(owner)
+        if cached is not None and cached[0] > now:
+            _AVATAR_CACHE.move_to_end(owner)
+            result[owner] = cached[1]
+        else:
+            missing.append(owner)
+    if missing:
+        sem = asyncio.Semaphore(6)
+
+        async def _fetch(session, owner):
+            async with sem:
+                return await _avatar_bytes(session, owner)
+
+        async with aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(limit=6),
+            timeout=aiohttp.ClientTimeout(total=8),
+        ) as session:
+            avatars = await asyncio.gather(
+                *(_fetch(session, owner) for owner in missing),
+                return_exceptions=True,
+            )
+        expires = time.monotonic() + AVATAR_CACHE_TTL
+        for owner, image in zip(missing, avatars):
+            if isinstance(image, bytes) and image:
+                result[owner] = image
+                _AVATAR_CACHE[owner] = (expires, image)
+                _AVATAR_CACHE.move_to_end(owner)
+                while len(_AVATAR_CACHE) > AVATAR_CACHE_MAX:
+                    _AVATAR_CACHE.popitem(last=False)
+    return result
 
 
 class LeaderboardPublisher:
@@ -476,12 +526,17 @@ class LeaderboardPublisher:
         async with self._lock:
             while not self._closed:
                 schedules = self._configured_schedules(config)
-                if schedules == self._schedules:
+                if schedules == self._schedules and (
+                    not schedules or (self._task is not None and not self._task.done())
+                ):
                     return
                 if self._task is not None:
                     await self._stop_worker()
                     # Re-read the plans if another save arrived while stopping.
                     continue
+                if not schedules:
+                    self._schedules = {}
+                    return
                 self._schedules = schedules
                 self._stop.clear()
                 self._task = asyncio.create_task(
@@ -521,7 +576,7 @@ class LeaderboardPublisher:
     async def _run(self, schedules):
         now = datetime.now(BEIJING)
         due = {item: item.clock.next_run(now) for item in schedules}
-        while not self._stop.is_set():
+        while not self._stop.is_set() and due:
             schedule = min(due, key=due.get)
             scheduled_at = due[schedule]
             remaining = (scheduled_at - datetime.now(BEIJING)).total_seconds()
@@ -534,10 +589,45 @@ class LeaderboardPublisher:
                     continue
                 return
             batch = [item for item, at in due.items() if at == scheduled_at]
-            await self._publish_batch(batch, scheduled_at)
+            try:
+                await self._publish_batch(batch, scheduled_at)
+            except Exception as error:  # noqa: BLE001 -- keep background scheduler alive
+                self.logger.warning(
+                    f"rt_link：定时榜单批次执行异常（{type(error).__name__}）。"
+                )
             after = max(scheduled_at, datetime.now(BEIJING))
             for item in batch:
                 due[item] = item.clock.next_run(after)
+
+    def _delivery_key(self, resolved, scheduled_at):
+        start, end = resolved.send_window(scheduled_at)
+        return "|".join((
+            resolved.origin,
+            resolved.template,
+            resolved.server,
+            resolved.period,
+            start.isoformat(),
+            end.isoformat(),
+            scheduled_at.isoformat(timespec="minutes"),
+        ))
+
+    def _already_delivered(self, key):
+        db = getattr(self.service, "db", None)
+        if db is None:
+            return False
+        sent = db.kv_get("leaderboard_sent_v1", [])
+        return isinstance(sent, list) and key in sent
+
+    def _mark_delivered(self, key):
+        db = getattr(self.service, "db", None)
+        if db is None:
+            return
+        sent = db.kv_get("leaderboard_sent_v1", [])
+        if not isinstance(sent, list):
+            sent = []
+        if key not in sent:
+            sent = [*sent[-127:], key]
+            db.kv_set("leaderboard_sent_v1", sent)
 
     async def _publish_batch(self, batch, scheduled_at):
         directory = {}
@@ -547,10 +637,14 @@ class LeaderboardPublisher:
                 return
             try:
                 resolved = await _resolve_target(self.context, schedule, directory=directory)
-                if resolved in attempted or self._stop.is_set():
+                key = self._delivery_key(resolved, scheduled_at)
+                if key in attempted or self._stop.is_set():
                     continue
-                attempted.add(resolved)
+                attempted.add(key)
+                if await asyncio.to_thread(self._already_delivered, key):
+                    continue
                 await self._publish(resolved, scheduled_at)
+                await asyncio.to_thread(self._mark_delivered, key)
             except Exception as error:  # noqa: BLE001 -- isolate group failures
                 self.logger.warning(
                     f"rt_link：定时榜单发送失败（{schedule.origin}，{type(error).__name__}）。"
@@ -584,7 +678,12 @@ class LeaderboardPublisher:
                 if schedule is None:
                     schedule = candidate
         if schedule is None:
-            schedule = LeaderboardSchedule.from_config({"target": group})
+            default_server = getattr(self.service, "default_server", "cn")
+            if default_server not in ("cn", "jp", "custom"):
+                default_server = "cn"
+            schedule = LeaderboardSchedule.from_config(
+                {"target": group, "server": default_server}
+            )
         schedule = replace(schedule, platform_id=platform, period=period)
         now = datetime.now(BEIJING)
         return await self._render(schedule, now, progress_query_window(period, date_text, now))

@@ -28,9 +28,11 @@ def sender_nickname(event):
     return "" if nickname in {str(event.get_sender_id()), "N/A"} else nickname
 
 
-async def _onebot_data(client, action, **params):
+async def _onebot_data(client, action, *, timeout=2, **params):
     try:
-        result = await asyncio.wait_for(client.call_action(action, **params), timeout=2)
+        result = await asyncio.wait_for(
+            client.call_action(action, **params), timeout=timeout
+        )
     except Exception:  # noqa: BLE001 -- optional metadata, even when OneBot is offline
         return None
     if isinstance(result, dict):
@@ -67,8 +69,11 @@ class BindingChat:
         group_id, name = "", ""
         if _raw_field(event, "sub_type") == "group":
             group_id = str(_raw_field(event, "group_id") or "")
-        if pending and pending[0] > time.monotonic() and not group_id:
-            _, group_id, name = pending
+        if pending and pending[0] > time.monotonic():
+            if not group_id:
+                _, group_id, name = pending
+            elif pending[1] == group_id and pending[2]:
+                name = pending[2]
         if (
             not name
             and group_id.isascii()
@@ -113,20 +118,28 @@ class QQFriendNicknames:
     async def __call__(self):
         async with self._lock:
             if time.monotonic() < self._expires_at:
-                return self._names
+                return dict(self._names)
             calls = []
             manager = getattr(self.context, "platform_manager", None)
             get_adapters = getattr(manager, "get_insts", None)
             for adapter in get_adapters() if callable(get_adapters) else ():
-                if adapter.meta().name != "aiocqhttp":
+                meta_fn = getattr(adapter, "meta", None)
+                get_client = getattr(adapter, "get_client", None)
+                if not callable(meta_fn) or not callable(get_client):
                     continue
-                client = adapter.get_client()
+                if getattr(meta_fn(), "name", None) != "aiocqhttp":
+                    continue
+                client = get_client()
+                if client is None:
+                    continue
                 for params in onebot_accounts(client):
                     calls.append(_onebot_data(client, "get_friend_list", **params))
             names = {}
+            any_succeeded = False
             for rows in await asyncio.gather(*calls):
                 if not isinstance(rows, list):
                     continue
+                any_succeeded = True
                 for row in rows:
                     if not isinstance(row, dict):
                         continue
@@ -134,9 +147,13 @@ class QQFriendNicknames:
                     name = _label(row.get("nickname"))
                     if owner and name and owner != name:
                         names.setdefault(owner, name)
-            self._names = names
-            self._expires_at = time.monotonic() + 60
-            return names
+            if not calls or any_succeeded:
+                self._names = names
+                self._expires_at = time.monotonic() + 60
+            else:
+                # 全部 OneBot 调用失败或超时时保留旧缓存并缩短重试间隔。
+                self._expires_at = time.monotonic() + 15
+            return dict(self._names)
 
 
 def query_owner(event, target):

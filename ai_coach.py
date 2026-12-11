@@ -29,10 +29,15 @@ def clean(value, limit=64):
 
 def pack(header, blocks=(), footer=LIMITATION):
     """Drop whole optional blocks, preserving the provenance and limitations."""
+    note = "次要材料已省略，请根据现有依据回答。"
     parts = [header]
-    for block in blocks:
-        if len("\n".join([*parts, block, footer])) > MAX_CHARS:
-            parts.append("次要材料已省略，请根据现有依据回答。")
+    block_list = list(blocks)
+    for index, block in enumerate(block_list):
+        has_more = index + 1 < len(block_list)
+        trial = [*parts, block, note, footer] if has_more else [*parts, block, footer]
+        if len("\n".join(trial)) > MAX_CHARS:
+            if len("\n".join([*parts, note, footer])) <= MAX_CHARS:
+                parts.append(note)
             break
         parts.append(block)
     parts.append(footer)
@@ -217,6 +222,14 @@ def recommendations(analysis, charts, rank_data, rolls, goal="general", level=No
         known = {(r.get("id"), r.get("level")) for r in analysis.get("records") or []}
         known.update((r.get("id"), r.get("level")) for r in analysis.get("unrated") or [])
         known.update((r.get("id"), r.get("level")) for r in analysis.get("profileScoreRows") or [])
+        refs_by_cell = {}
+        for row in rows:
+            row_chart = chart_for(charts, row)
+            row_const = constant(row, row_chart)
+            for c in ((row_chart.get("feature") or {}).get("rhythmProfile") or {}).get("cells", []):
+                if float(c.get("noteRatio") or 0) > 0.005:
+                    cell_key = (c.get("pattern"), c.get("bpmBand"))
+                    refs_by_cell.setdefault(cell_key, []).append((row, row_const))
         for key, chart in charts.items():
             if key in known or key[1] not in ((level,) if level else (4, 5)) or chart.get("branchProfiles"):
                 continue
@@ -225,10 +238,11 @@ def recommendations(analysis, charts, rank_data, rolls, goal="general", level=No
             if value is None or not low <= value <= high or not matches:
                 continue
             match = matches[0]
-            refs = [r for r in rows if rhythm_matches(chart_for(charts, r), [match[1]])]
+            cell_key = (match[1].get("pattern"), match[1].get("bpmBand"))
+            refs = refs_by_cell.get(cell_key)
             if not refs:
                 continue
-            ref = min(refs, key=lambda r: abs((constant(r, chart_for(charts, r)) or anchor) - value))
+            ref, _ = min(refs, key=lambda item: abs((item[1] or anchor) - value))
             reason = f"{rhythm_reason(match)}；已玩参考 {label(ref)}（{performance(ref)}）"
             candidates.append(((2, -match[0], abs(value - anchor)), chart,
                                f"当前同步数据无游玩记录；定数 {value:.2f}", reason, "先试打熟悉配置，再根据实际成绩调整"))
@@ -253,8 +267,10 @@ def song_brief(charts, song_id, level, analysis=None, player_error=""):
     raw = {(r["id"], r["level"]): r for r in (analysis or {}).get("profileScoreRows") or []}
     unrated = {(r["id"], r["level"]): r for r in (analysis or {}).get("unrated") or []}
     blocks = []
-    for key, base in charts.items():
-        if key[0] != song_id or key[1] not in ((level,) if level else (4, 5)):
+    for lvl in ((level,) if level else (4, 5)):
+        key = (song_id, lvl)
+        base = charts.get(key)
+        if base is None:
             continue
         row = rows.get(key)
         chart = chart_for(charts, row) if row else base

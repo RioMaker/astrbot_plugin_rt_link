@@ -182,6 +182,7 @@ def calc_reference_rating(constant: float, accuracy: float) -> float:
 
 
 _LEGAL_CONSTANTS = tuple(float(c) for c, _ in CONSTANT_TO_X)
+_CONSTANT_INDEX = {c: i for i, c in enumerate(_LEGAL_CONSTANTS)}
 _REFERENCE_CEILINGS = tuple(calc_reference_rating(c, 1.0) for c in _LEGAL_CONSTANTS)
 
 
@@ -210,13 +211,15 @@ def calc_rating(constant: float, accuracy: float) -> float:
         raise RatingError("精度必须在 75% 到 100% 之间")
     if accuracy == 1.0:
         return float(constant)
-    return _bounded_rating_values(float(accuracy))[_LEGAL_CONSTANTS.index(constant)]
+    return _bounded_rating_values(float(accuracy))[_CONSTANT_INDEX[float(constant)]]
 
 
 def calc_accuracy(good: int, ok: int, bad: int, total_notes: int, dondaful: int = 0) -> float:
     """良=1、可=0.5、不可=0；全良(dondaful>0) 视为满精度 1.0。"""
     if dondaful:
         return 1.0
+    if total_notes <= 0:
+        raise RatingError("总音符数必须大于 0")
     if good + ok + bad > total_notes:
         raise RatingError("良、可、不可合计超过总音符数")
     accuracy = (good + ok * 0.5) / total_notes
@@ -359,7 +362,11 @@ def normalize_scores(payload: dict, rated_only: bool = True) -> dict:
                     good = score.get("good_cnt")
                     ok = score.get("ok_cnt")
                     ng = score.get("ng_cnt")
-                    observed = int(good or 0) + int(ok or 0) + int(ng or 0)
+                    observed = (
+                        (0 if good in (None, "") else _to_int(good, "good_cnt"))
+                        + (0 if ok in (None, "") else _to_int(ok, "ok_cnt"))
+                        + (0 if ng in (None, "") else _to_int(ng, "ng_cnt"))
+                    )
                     rows.append({
                         "id": id_,
                         "level": level,
@@ -406,7 +413,14 @@ def normalize_scores(payload: dict, rated_only: bool = True) -> dict:
 # ---------------------------------------------------------------------------
 
 def _timestamp(value) -> float:
-    text = str(value or "").replace(" ", "T")
+    text = str(value or "").strip().replace(" ", "T")
+    if not text:
+        return 0.0
+    try:
+        iso = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+        return datetime.fromisoformat(iso).timestamp()
+    except ValueError:
+        pass
     for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M"):
         try:
             return datetime.strptime(text, fmt).timestamp()
@@ -463,8 +477,8 @@ def best20(rows: list, dimension: str = "rating") -> list:
     )[:len(WEIGHTS)]
 
 
-def aggregate_dimension(rows: list, dimension: str, *, reference: bool = False) -> float:
-    values = [row[dimension] for row in best20(rows, dimension)]
+def _aggregate_from_top(selected: list, dimension: str, *, reference: bool = False) -> float:
+    values = [row[dimension] for row in selected]
     if not values:
         return 0.0
     if dimension == "rating" and not reference:
@@ -484,6 +498,10 @@ def aggregate_dimension(rows: list, dimension: str, *, reference: bool = False) 
         return median
     ratio = min(1.0, max(0.0, (average - threshold) / (full_average - threshold)))
     return median + ratio * (15.5 - full_mid)
+
+
+def aggregate_dimension(rows: list, dimension: str, *, reference: bool = False) -> float:
+    return _aggregate_from_top(best20(rows, dimension), dimension, reference=reference)
 
 
 def aggregate(rows: list, dimensions=REFERENCE_DIMENSIONS, *, reference: bool | None = None) -> dict:
@@ -555,7 +573,7 @@ def analyze(payload: dict, charts: dict) -> dict:
             total_notes = observed or stored
             if not dondaful and good + ok + bad > total_notes:
                 raise RatingError("良、可、不可合计超过总音符数")
-            accuracy = calc_accuracy(good, ok, bad, total_notes, dondaful)
+            calc_accuracy(good, ok, bad, total_notes, dondaful)
             if observed and stored != observed:
                 matches = [b for b in chart.get("branchProfiles", [])
                            if b["totalNotes"] == observed]
@@ -616,8 +634,13 @@ def analyze(payload: dict, charts: dict) -> dict:
     public_rows = [{**r, **r["ourTaikoV1"]} for r in public_rows]
     top = {dim: best20(records, dim) for dim in AI_DIMENSIONS}
     reference_top = {dim: best20(public_rows, dim) for dim in REFERENCE_DIMENSIONS}
-    ai_summary = aggregate(records, AI_DIMENSIONS, reference=False)
-    reference_summary = aggregate(public_rows, REFERENCE_DIMENSIONS, reference=True)
+    ai_summary = {
+        dim: _aggregate_from_top(top[dim], dim, reference=False) for dim in AI_DIMENSIONS
+    }
+    reference_summary = {
+        dim: _aggregate_from_top(reference_top[dim], dim, reference=True)
+        for dim in REFERENCE_DIMENSIONS
+    }
     return {
         "meta": {**normalized["meta"], "uniqueCharts": len(records), "publicCharts": len(public_rows),
                  "best20Count": len(top["rating"])},
@@ -629,7 +652,7 @@ def analyze(payload: dict, charts: dict) -> dict:
         "records": records,
         "top": top,
         "referenceTop": reference_top,
-        "featureAbility": calculate_feature_ability(records),
+        "featureAbility": calculate_feature_ability(records, top=top, summary=ai_summary),
         "rhythmAbility": calculate_rhythm_ability(records, charts),
     }
 
@@ -638,15 +661,20 @@ def analyze(payload: dict, charts: dict) -> dict:
 # 七维能力强弱项
 # ---------------------------------------------------------------------------
 
-def calculate_feature_ability(records: list) -> dict:
+def calculate_feature_ability(records: list, *, top: dict | None = None, summary: dict | None = None) -> dict:
     families = []
     for key in FAMILIES:
-        selected = best20(records, key)
+        selected = top[key] if top is not None and key in top else best20(records, key)
         exposure = sum(float((r.get("feature") or {}).get("proportions", {}).get(ABILITY_FEATURE_MAP[key]) or 0)
                        for r in selected)
+        score = (
+            summary[key]
+            if summary is not None and key in summary
+            else _aggregate_from_top(selected, key)
+        )
         families.append({
             "key": key,
-            "score": aggregate_dimension(records, key),
+            "score": score,
             "charts": len(selected),
             "exposure": exposure,
             "best": selected[:5],
@@ -703,10 +731,11 @@ def _rhythm_catalog_prevalence(catalog_charts) -> tuple[int, dict]:
     return len(charts), dict(counts)
 
 
-def calculate_rhythm_ability(records: list, catalog_charts=None) -> dict:
+def calculate_rhythm_ability(records: list, catalog_charts=None, *, include_extras: bool = True) -> dict:
     cell_samples = defaultdict(list)
     arrangement_samples = defaultdict(list)
     arrangement_cell_samples = defaultdict(list)
+    visual_samples = {key: [] for key in VISUAL_DEFINITIONS} if include_extras else {}
     for row in records:
         rhythm = (row.get("feature") or {}).get("rhythmProfile")
         if not rhythm:
@@ -716,11 +745,18 @@ def calculate_rhythm_ability(records: list, catalog_charts=None) -> dict:
             if weight <= 0.005:
                 continue
             cell_samples[f"{cell.get('pattern')}|{cell.get('bpmBand')}"].append({"row": row, "weight": weight, "cell": cell})
-        for arrangement in rhythm.get("topArrangements") or []:
-            weight = float(arrangement.get("count") or 0)
-            if weight <= 0:
-                continue
-            arrangement_samples[arrangement.get("key")].append({"row": row, "weight": weight})
+        if include_extras:
+            for arrangement in rhythm.get("topArrangements") or []:
+                weight = float(arrangement.get("count") or 0)
+                if weight <= 0:
+                    continue
+                arrangement_samples[arrangement.get("key")].append({"row": row, "weight": weight})
+            visual_data = rhythm.get("visual") or {}
+            if visual_data:
+                for key, definition in VISUAL_DEFINITIONS.items():
+                    weight = float(visual_data.get(definition) or 0)
+                    if weight > 0.001:
+                        visual_samples[key].append({"row": row, "weight": weight})
         for cell in rhythm.get("arrangementCells") or []:
             weight = float(cell.get("noteRatio") or 0)
             if weight <= 0.002:
@@ -745,16 +781,17 @@ def calculate_rhythm_ability(records: list, catalog_charts=None) -> dict:
     cells = sorted([c for c in cells if c["charts"] >= 3], key=lambda c: c["score"], reverse=True)
 
     arrangements = []
-    for key, samples in arrangement_samples.items():
-        selected = sorted(samples, key=lambda s: s["row"]["rating"], reverse=True)[:20]
-        weight_total = sum(s["weight"] for s in selected)
-        arrangements.append({
-            "key": key,
-            "score": sum(s["row"]["rating"] * s["weight"] for s in selected) / weight_total if weight_total else 0.0,
-            "charts": len(selected),
-            "best": [s["row"] for s in selected[:3]],
-        })
-    arrangements = sorted([a for a in arrangements if a["charts"] >= 3], key=lambda a: a["score"], reverse=True)
+    if include_extras:
+        for key, samples in arrangement_samples.items():
+            selected = sorted(samples, key=lambda s: s["row"]["rating"], reverse=True)[:20]
+            weight_total = sum(s["weight"] for s in selected)
+            arrangements.append({
+                "key": key,
+                "score": sum(s["row"]["rating"] * s["weight"] for s in selected) / weight_total if weight_total else 0.0,
+                "charts": len(selected),
+                "best": [s["row"] for s in selected[:3]],
+            })
+        arrangements = sorted([a for a in arrangements if a["charts"] >= 3], key=lambda a: a["score"], reverse=True)
 
     arrangement_cells = []
     for key, samples in arrangement_cell_samples.items():
@@ -787,22 +824,18 @@ def calculate_rhythm_ability(records: list, catalog_charts=None) -> dict:
     rare_cells = [cell for cell in cells if cell["rarity"] == "rare"]
 
     visual = {}
-    for key, definition in VISUAL_DEFINITIONS.items():
-        samples = []
-        for row in records:
-            weight = float((((row.get("feature") or {}).get("rhythmProfile") or {}).get("visual") or {}).get(definition) or 0)
-            if weight > 0.001:
-                samples.append({"row": row, "weight": weight})
-        samples.sort(key=lambda s: s["row"]["rating"], reverse=True)
-        samples = samples[:20]
-        total = sum(s["weight"] for s in samples)
-        visual[key] = {
-            "key": key,
-            "score": sum(s["row"]["rating"] * s["weight"] for s in samples) / total if total else 0.0,
-            "charts": len(samples),
-            "exposure": total,
-            "best": [s["row"] for s in samples[:5]],
-        }
+    if include_extras:
+        for key, samples in visual_samples.items():
+            samples.sort(key=lambda s: s["row"]["rating"], reverse=True)
+            samples = samples[:20]
+            total = sum(s["weight"] for s in samples)
+            visual[key] = {
+                "key": key,
+                "score": sum(s["row"]["rating"] * s["weight"] for s in samples) / total if total else 0.0,
+                "charts": len(samples),
+                "exposure": total,
+                "best": [s["row"] for s in samples[:5]],
+            }
     return {
         "cells": cells, "arrangements": arrangements, "arrangementCells": arrangement_cells,
         "arrangementLengthCells": arrangement_length_cells, "visual": visual,
@@ -825,6 +858,8 @@ def _is_finite(value) -> bool:
 
 
 def _to_int(value, field: str) -> int:
+    if isinstance(value, bool):
+        raise RatingError(f"{field} 必须是非负整数")
     try:
         number = float(value)
     except (TypeError, ValueError):

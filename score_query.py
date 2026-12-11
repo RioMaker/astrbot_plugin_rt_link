@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 
@@ -34,10 +35,23 @@ else:
 
 MATCH_MODES = ("contains", "exact", "regex", "all", "any")
 MATCH_FIELDS = ("any", "title", "titleJa", "genre", "alias")
+MATCH_FIELDS_MAP = {field.casefold(): field for field in MATCH_FIELDS}
 SCOPES = ("played", "unrated", "unplayed", "all")
 COMBO_MODES = ("", "full", "no-fc", "dondaful", "no-miss", "miss")
 
 SORT_KEYS = ("rating", "score", "accuracy", "constant", "notes", "gap", "rank", "updated", "title", "id")
+SORT_FIELD_MAP = {
+    "rating": "rating",
+    "score": "highScore",
+    "accuracy": "accuracy",
+    "constant": "constant",
+    "notes": "totalNotes",
+    "gap": "gap",
+    "rank": "bestScoreRank",
+    "updated": "updatedAt",
+    "title": "title",
+    "id": "id",
+}
 SORT_ALIASES = {
     "rating": "rating", "r": "rating", "评分": "rating", "实力": "rating",
     "score": "score", "highscore": "score", "high_score": "score", "分数": "score", "最高分": "score",
@@ -61,18 +75,20 @@ DEFAULT_LIMIT = 20
 # ---------------------------------------------------------------------------
 
 def _num(value):
-    """把参数转成 float；空值/无法解析返回 None。"""
+    """把参数转成有限 float；空值/非有限/无法解析返回 None。"""
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return float(value)
+        number = float(value)
+        return number if math.isfinite(number) else None
     text = str(value).strip().replace("%", "").replace("，", "").replace(",", "")
     if not text:
         return None
     try:
-        return float(text)
+        number = float(text)
     except ValueError:
         return None
+    return number if math.isfinite(number) else None
 
 
 def _limit_min(value):
@@ -139,6 +155,57 @@ def _alias_values(row, alias_index) -> list:
     return [normalize_text(item) for item in (aliases or [])]
 
 
+MAX_REGEX_LEN = 128
+_BACKREF_RE = re.compile(r"\\[1-9]")
+_NESTED_QUANTIFIER_RE = re.compile(
+    r"\((?:[^()\\]|\\.)*(?:[+*]|\{\d+,\d*\})(?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d+,\d*\})"
+)
+
+
+def _is_safe_regex(pattern: str) -> bool:
+    """拦截长度过长、反向引用和嵌套量词等高回溯风险正则。"""
+    if len(pattern) > MAX_REGEX_LEN:
+        return False
+    if _BACKREF_RE.search(pattern):
+        return False
+    if _NESTED_QUANTIFIER_RE.search(pattern):
+        return False
+    # 拒绝多层括号且包含重复量词的复杂分组（如 ((a|b)+)+ 或 (a+b?)+）
+    depth = 0
+    quantified_at_depth = set()
+    escaped = False
+    in_class = False
+    for index, ch in enumerate(pattern):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\":
+            escaped = True
+            continue
+        if ch == "[" and not in_class:
+            in_class = True
+            continue
+        if ch == "]" and in_class:
+            in_class = False
+            continue
+        if in_class:
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            had_inner = depth in quantified_at_depth
+            quantified_at_depth.discard(depth)
+            depth = max(0, depth - 1)
+            next_ch = pattern[index + 1] if index + 1 < len(pattern) else ""
+            if had_inner and next_ch in "+*{":
+                return False
+            if next_ch in "+*{" and depth > 0:
+                quantified_at_depth.add(depth)
+        elif ch in "+*{" and depth > 0:
+            quantified_at_depth.add(depth)
+    return True
+
+
 def make_matcher(query, mode: str = "contains", fields: str = "any", alias_index=None):
     """构造 (predicate, note)。predicate(row) -> bool；query 为空时返回 (None, "")。"""
     text = str(query or "").strip()
@@ -148,20 +215,23 @@ def make_matcher(query, mode: str = "contains", fields: str = "any", alias_index
     mode = normalize_text(mode).strip() or "contains"
     if mode not in MATCH_MODES:
         mode = "contains"
-    fields = normalize_text(fields).strip() or "any"
-    if fields not in MATCH_FIELDS:
-        fields = "any"
+    fields_key = normalize_text(fields).strip() or "any"
+    fields = MATCH_FIELDS_MAP.get(fields_key, "any")
 
     needle = normalize_text(text)
     tokens = [token for token in re.split(r"[\s,、;；]+", needle) if token]
     note = ""
     pattern = None
     if mode == "regex":
-        try:
-            pattern = re.compile(text, re.IGNORECASE)
-        except re.error as error:
+        if not _is_safe_regex(text):
             mode = "contains"
-            note = f"正则表达式无效（{error}），已按「包含」处理。"
+            note = "正则表达式复杂度受限，已按「包含」处理。"
+        else:
+            try:
+                pattern = re.compile(text, re.IGNORECASE)
+            except re.error as error:
+                mode = "contains"
+                note = f"正则表达式无效（{error}），已按「包含」处理。"
 
     def values(row):
         collected = []
@@ -212,7 +282,7 @@ def played_row(record: dict, chart: dict) -> dict:
         "id": record.get("id"),
         "level": level,
         "title": record.get("title") or f"Song {record.get('id')}",
-        "titleJa": record.get("titleJa"),
+        "titleJa": record.get("titleJa") or chart.get("titleJa"),
         "genre": chart.get("genre") or "未知",
         "totalNotes": int(chart.get("totalNotes") or 0),
         "branchProfile": record.get("branchProfile"),
@@ -404,7 +474,7 @@ def annotate_target(row: dict, charts: dict, rank_data: dict, target_rank, rolls
     # 游戏返回的 best_score_rank 是权威评价；本地门槛只用于推算还差多少分。
     api_rank = int(row.get("bestScoreRank") or 0)
     row["reached"] = api_rank >= target_rank or current >= target_score
-    row["gap"] = max(0, target_score - current)
+    row["gap"] = 0 if row["reached"] else max(0, target_score - current)
     if row["reached"]:
         return
     # 判定提升与连打补足是两条并行的路；「极」不要求全良，黄条每打固定 100 分。
@@ -463,7 +533,7 @@ def normalize_filters(raw: dict | None) -> dict:
         "constant_max": _limit_max_positive(raw.get("constant_max")),
         "rating_min": _limit_min(raw.get("rating_min")),
         "rating_max": _limit_max_positive(raw.get("rating_max")),
-        "accuracy_min": _ratio(raw.get("accuracy_min")) if _num(raw.get("accuracy_min")) else None,
+        "accuracy_min": _ratio(raw.get("accuracy_min")) if _limit_min(raw.get("accuracy_min")) is not None else None,
         "accuracy_max": _ratio(raw.get("accuracy_max")) if _limit_max_positive(raw.get("accuracy_max")) is not None else None,
         "score_min": _limit_min(raw.get("score_min")),
         "score_max": _limit_max_positive(raw.get("score_max")),
@@ -570,6 +640,8 @@ def select(
     )
     if note:
         notes.append(note)
+        if spec["match_mode"] == "regex":
+            spec["match_mode"] = "contains"
 
     rated_rows = []
     for record in records:
@@ -641,14 +713,25 @@ def select(
     total = len(filtered)
     reverse = spec["order"] == "desc"
     sort_key = spec["sort"]
+    sort_field = SORT_FIELD_MAP.get(sort_key, sort_key)
 
     # 缺失值（例如未游玩曲目的 Rating／分数）不参与排序方向，始终排在最后。
-    present = [row for row in filtered if row.get(sort_key) is not None]
-    missing = [row for row in filtered if row.get(sort_key) is None]
+    def _has_sort_value(row: dict) -> bool:
+        value = row.get(sort_field)
+        if value is None:
+            return False
+        if sort_key == "updated" and not str(value).strip():
+            return False
+        if sort_key == "rank" and not row.get("played"):
+            return False
+        return True
+
+    present = [row for row in filtered if _has_sort_value(row)]
+    missing = [row for row in filtered if not _has_sort_value(row)]
     if sort_key in ("title", "updated"):
-        present.sort(key=lambda row: str(row.get(sort_key)), reverse=reverse)
+        present.sort(key=lambda row: str(row.get(sort_field)), reverse=reverse)
     else:
-        present.sort(key=lambda row: float(row.get(sort_key)), reverse=reverse)
+        present.sort(key=lambda row: float(row.get(sort_field)), reverse=reverse)
     missing.sort(key=lambda row: (int(row.get("id") or 0), int(row.get("level") or 0)))
     filtered = present + missing
 

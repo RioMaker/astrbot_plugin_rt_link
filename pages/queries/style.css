@@ -46,6 +46,7 @@ button { padding: 8px 12px; border: 1px solid var(--accent); border-radius: 8px;
 button.secondary { background: var(--paper); border-color: var(--line); color: inherit; }
 button.danger, .error { color: var(--error); }
 button:disabled { opacity: .55; cursor: default; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .controls { display: flex; align-items: end; gap: 8px; flex-wrap: wrap; }
 .controls h2 { margin: 0; }
 summary { cursor: pointer; color: var(--accent); }

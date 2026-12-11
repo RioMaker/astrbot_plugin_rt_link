@@ -29,6 +29,14 @@ class KinokoAPIError(Exception):
     """菌菌 API 调用错误。"""
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+
+
 class KinokoClient:
     DEFAULT_BASE_URL = "https://kinoko.zorua.cn/api/v1"
 
@@ -37,6 +45,9 @@ class KinokoClient:
         self.base_url = (base_url or self.DEFAULT_BASE_URL).rstrip("/")
         self.timeout = timeout
         self._ctx = ssl.create_default_context()
+        self._opener = urllib.request.build_opener(
+            _NoRedirect(), urllib.request.HTTPSHandler(context=self._ctx)
+        )
 
     def _get(self, path: str, params: dict | None = None) -> dict:
         url = self.base_url + path
@@ -52,21 +63,31 @@ class KinokoClient:
             headers={
                 "Accept": "application/json",
                 "Authorization": "Bearer " + self.apikey,
-                "User-Agent": "astrbot-plugin-rt_link/0.1",
+                "User-Agent": "astrbot-plugin-rt_link",
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout, context=self._ctx) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+            with self._opener.open(req, timeout=self.timeout) as resp:
+                raw = resp.read(MAX_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_RESPONSE_BYTES:
+                    raise KinokoAPIError("响应体积超出上限")
+                return json.loads(raw.decode("utf-8"))
         except urllib.error.HTTPError as e:
             detail = ""
             try:
-                detail = json.loads(e.read().decode("utf-8")).get("detail", "")
-            except Exception:
-                pass
-            raise KinokoAPIError(f"HTTP {e.code}: {detail or e.reason}")
+                body = e.read(65536).decode("utf-8", errors="replace")
+                parsed = json.loads(body)
+                if isinstance(parsed, dict):
+                    detail = str(parsed.get("detail") or "")
+            except (ValueError, OSError):
+                detail = ""
+            raise KinokoAPIError(f"HTTP {e.code}: {detail or e.reason}") from None
         except urllib.error.URLError as e:
-            raise KinokoAPIError(f"网络错误: {e.reason}")
+            raise KinokoAPIError(f"网络错误: {e.reason}") from None
+        except (TimeoutError, OSError):
+            raise KinokoAPIError("网络请求超时或中断，请稍后重试") from None
+        except (ValueError, UnicodeDecodeError):
+            raise KinokoAPIError("响应不是有效的 JSON 数据") from None
 
     # -- 成绩查询 -----------------------------------------------------------
     def scores(self, style: str = "hiroba", recent: bool = False,

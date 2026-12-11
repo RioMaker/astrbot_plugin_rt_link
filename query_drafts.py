@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import re
 
 if __package__:
     from . import query_gateway as gateway
@@ -75,13 +76,31 @@ def _request(kind, actions, fixed):
         if set(fixed) - set(gateway.CONFIGURATION_ACTIONS[actions[0]][1]):
             raise QueryError("预设参数不适用于该动作。")
         try:
-            return {
-                "kind": kind,
-                "actions": actions,
-                "fixed": gateway.configuration_parameters(fixed),
-            }
+            normalized = gateway.configuration_parameters(fixed)
         except ValueError as error:
             raise QueryError(str(error)) from error
+        if actions[0] != "near_difficulty":
+            has_pattern = bool(
+                {"pattern", "gaps", "bpm"}.intersection(normalized)
+            )
+            has_measure = bool(
+                {"start_measure", "start_tap", "notes", "level", "route"}.intersection(
+                    normalized
+                )
+            )
+            if has_pattern and has_measure:
+                raise QueryError("预设参数不能同时混用配色/拍间距与参考谱面小节参数。")
+            if (
+                "pattern" in normalized
+                and "gaps" in normalized
+                and len(normalized["gaps"]) != len(normalized["pattern"]) - 1
+            ):
+                raise QueryError("gaps 长度须等于 pattern 长度减 1。")
+        return {
+            "kind": kind,
+            "actions": actions,
+            "fixed": normalized,
+        }
     raise QueryError("请明确请求组合不同动作，或为单个动作保存固定参数。")
 
 
@@ -166,7 +185,11 @@ class DraftGenerator:
                 text = response.completion_text
                 if not isinstance(text, str) or len(text) > 4096:
                     raise ValueError("draft size")
-                definition = validate_definition(json.loads(text))
+                stripped = text.strip()
+                fence = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", stripped, flags=re.DOTALL | re.IGNORECASE)
+                if fence:
+                    stripped = fence.group(1).strip()
+                definition = validate_definition(json.loads(stripped))
                 _validate_example(definition, request)
             except (
                 Exception

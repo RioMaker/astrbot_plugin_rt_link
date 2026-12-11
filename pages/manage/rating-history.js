@@ -40,9 +40,10 @@ function renderChart(container, items) {
   }
   const points = [...items].reverse();
   const times = points.map(point => Date.parse(point.captured_at));
-  const start = Math.min(...times);
-  const end = Math.max(...times);
-  const dateFormat = end - start < 86400000 ? chartTime : chartDate;
+  const validTimes = times.filter(Number.isFinite);
+  const start = validTimes.length ? Math.min(...validTimes) : NaN;
+  const end = validTimes.length ? Math.max(...validTimes) : NaN;
+  const dateFormat = Number.isFinite(start) && end - start < 86400000 ? chartTime : chartDate;
   const min = Math.min(...ratings);
   const max = Math.max(...ratings);
   const pad = Math.max(0.02, (max - min) * 0.14);
@@ -79,7 +80,7 @@ function renderChart(container, items) {
       connected = false;
       return;
     }
-    const fraction = end > start ? (times[i] - start) / (end - start)
+    const fraction = Number.isFinite(times[i]) && end > start ? (times[i] - start) / (end - start)
       : points.length === 1 ? 0.5 : i / (points.length - 1);
     const x = left + fraction * (right - left);
     const y = bottom - (point.rating - low) / (high - low) * (bottom - top);
@@ -108,8 +109,9 @@ function renderRows(body, items) {
     row.insertCell().textContent = point.rating === null ? "暂无可评级成绩" : formatTotalRt(point.rating);
     const change = row.insertCell();
     change.textContent = deltaText(point);
-    if (change.textContent.startsWith("+")) change.className = "history-up";
-    if (change.textContent.startsWith("-")) change.className = "history-down";
+    const rounded = point.rating !== null && typeof point.delta === "number" ? Math.round(point.delta * 100) : 0;
+    if (rounded > 0) change.className = "history-up";
+    else if (rounded < 0) change.className = "history-down";
     row.insertCell().textContent = point.legacy ? "早期快照" : "同步";
   }
 }
@@ -124,12 +126,14 @@ export function setupRatingHistory(api, sourceNames) {
   let ownersRequest = 0, recordsRequest = 0;
   let ownersLoaded = false, ownerPage = 1, ownerQuery = "";
   let identities = [], selected = null, pages = [null], nextBefore = null;
-  let shown = [], chartWidth = 0;
+  let shown = [], chartNarrow = null;
 
   new ResizeObserver(([entry]) => {
     const width = Math.round(entry.contentRect.width);
-    if (width && width !== chartWidth && shown.length) {
-      chartWidth = width;
+    if (!width || !shown.length) return;
+    const narrow = width < 500;
+    if (narrow !== chartNarrow) {
+      chartNarrow = narrow;
       renderChart(chart, shown);
     }
   }).observe(chart);
@@ -207,7 +211,7 @@ export function setupRatingHistory(api, sourceNames) {
       if (!shown.length) return;
       result.hidden = false;
       result.querySelector(".table-wrap").scrollTop = 0;
-      chartWidth = chart.clientWidth;
+      chartNarrow = chart.clientWidth < 500;
       renderChart(chart, shown);
       renderRows(byId("history-rows"), shown);
       older.disabled = nextBefore === null;
@@ -241,7 +245,9 @@ export function setupRatingHistory(api, sourceNames) {
     open(account) {
       if (account) {
         if (![...owner.options].some(option => option.value === account.owner_id)) {
-          owner.add(new Option(`${account.name}（${account.owner_id}）`, account.owner_id));
+          const label = account.name && account.name !== account.owner_id
+            ? `${account.name}（${account.owner_id}）` : account.owner_id;
+          owner.add(new Option(label, account.owner_id));
         }
         owner.value = account.owner_id;
         selected = null;

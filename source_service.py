@@ -64,17 +64,24 @@ class MultiSourceService:
         for service in self.services.values():
             service.medals = self.medals
 
+    @staticmethod
+    def _owner_key(qq):
+        return str(qq) if qq is not None else ""
+
     async def current_source(self, qq):
+        qq = self._owner_key(qq)
         selected = (await self.selection_store.load()).get(qq, "kinoko")
         return selected if selected in self.services else "kinoko"
 
     async def _select(self, qq, source):
+        qq = self._owner_key(qq)
         selections = await self.selection_store.load()
         selections[qq] = source
         await self.selection_store.save(selections)
 
     async def _remember(self, qq, source, *, nickname="", origin=None):
         """Retain only public identity, including users unbound before first sync."""
+        qq = self._owner_key(qq)
         if self.known_store is None:
             return
         binding = await self.services[source]._binding(qq)
@@ -96,11 +103,14 @@ class MultiSourceService:
             await self.known_store.save(known)
 
     async def remember_nickname(self, qq, nickname):
-        if self.known_store is None or not nickname:
+        qq = self._owner_key(qq)
+        if self.known_store is None or not nickname or not qq:
             return
         async with self._bindings_lock:
             known = await self.known_store.load()
             account = known.get(qq)
+            if account is not None and account.get("nickname") == nickname:
+                return
             if account is None:
                 for service in self.services.values():
                     if await service._binding(qq):
@@ -111,9 +121,11 @@ class MultiSourceService:
                 await self.known_store.save(known)
 
     async def has_current_binding(self, qq):
+        qq = self._owner_key(qq)
         return bool(await self.services[await self.current_source(qq)]._binding(qq))
 
     async def source_text(self, qq, source=""):
+        qq = self._owner_key(qq)
         async with self._users[qq]:
             if source:
                 source = source.lower()
@@ -143,24 +155,53 @@ class MultiSourceService:
     async def bind(
         self, qq, apikey, player_id, server="", *, nickname="", origin=None
     ):
-        async with self._users[qq], self._bindings_lock:
-            result = await self.services["kinoko"].bind(qq, apikey, player_id, server)
-            if result[0]:
-                await self._remember(qq, "kinoko", nickname=nickname, origin=origin or {})
-                await self._select(qq, "kinoko")
-                result = await self.medals.after_binding(qq, result)
-            return result
+        qq = self._owner_key(qq)
+        async with self._users[qq]:
+            service = self.services["kinoko"]
+            if hasattr(service, "verify_kinoko_bind") and hasattr(service, "commit_kinoko_bind"):
+                ok, verified = await service.verify_kinoko_bind(qq, apikey, player_id, server)
+                if not ok:
+                    return False, verified
+                async with self._bindings_lock:
+                    result = await service.commit_kinoko_bind(qq, *verified)
+                    if result[0]:
+                        await self._remember(qq, "kinoko", nickname=nickname, origin=origin or {})
+                        await self._select(qq, "kinoko")
+                        result = await self.medals.after_binding(qq, result)
+                return result
+            async with self._bindings_lock:
+                result = await service.bind(qq, apikey, player_id, server)
+                if result[0]:
+                    await self._remember(qq, "kinoko", nickname=nickname, origin=origin or {})
+                    await self._select(qq, "kinoko")
+                    result = await self.medals.after_binding(qq, result)
+                return result
 
     async def bind_sakura(self, qq, token, *, nickname="", origin=None):
-        async with self._users[qq], self._bindings_lock:
-            result = await self.services["sakura"].bind_sakura(qq, token)
-            if result[0]:
-                await self._remember(qq, "sakura", nickname=nickname, origin=origin or {})
-                await self._select(qq, "sakura")
-                result = await self.medals.after_binding(qq, result)
-            return result
+        qq = self._owner_key(qq)
+        async with self._users[qq]:
+            service = self.services["sakura"]
+            if hasattr(service, "verify_sakura_bind") and hasattr(service, "commit_sakura_bind"):
+                ok, verified = await service.verify_sakura_bind(qq, token)
+                if not ok:
+                    return False, verified
+                async with self._bindings_lock:
+                    result = await service.commit_sakura_bind(qq, verified)
+                    if result[0]:
+                        await self._remember(qq, "sakura", nickname=nickname, origin=origin or {})
+                        await self._select(qq, "sakura")
+                        result = await self.medals.after_binding(qq, result)
+                return result
+            async with self._bindings_lock:
+                result = await service.bind_sakura(qq, token)
+                if result[0]:
+                    await self._remember(qq, "sakura", nickname=nickname, origin=origin or {})
+                    await self._select(qq, "sakura")
+                    result = await self.medals.after_binding(qq, result)
+                return result
 
     async def unbind(self, qq):
+        qq = self._owner_key(qq)
         async with self._users[qq], self._bindings_lock:
             source = await self.current_source(qq)
             await self._remember(qq, source)
@@ -172,6 +213,7 @@ class MultiSourceService:
 
     async def manage_source(self, qq, source, action):
         """Dashboard operations share the same user lock as commands and AI reads."""
+        qq = self._owner_key(qq)
         if source not in self.services or action not in {"sync", "select", "unbind"}:
             return False, "未知来源或操作。"
         async with self._users[qq]:
@@ -254,6 +296,7 @@ class MultiSourceService:
         async def routed(qq, *args, **kwargs):
             # 一次操作只使用开始时选定的服务；切换/解绑/同用户同步排队。
             # 等待中的并发查询会复用前一次同步写入的 TTL 缓存。
+            qq = self._owner_key(qq)
             async with self._users[qq]:
                 source = await self.current_source(qq)
                 return await getattr(self.services[source], name)(qq, *args, **kwargs)
