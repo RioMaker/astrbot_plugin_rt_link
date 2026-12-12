@@ -149,3 +149,46 @@ span.medal-image{display:grid;place-items:center;border-radius:50%;color:var(--a
   .medal-card .actions button{padding:9px}
   .medal-heading button{font-size:14px;padding:10px 12px}
 }
+/* Settings */
+#settings-panel{grid-template-columns:minmax(0,1fr)}
+#settings-panel > *{min-width:0}
+.settings-links{display:flex;gap:6px;flex-wrap:wrap}
+.settings-links a{font-size:13px;font-weight:600;text-decoration:none;color:var(--accent);padding:8px 14px;border-radius:9px;background:var(--tint);text-align:center}
+.settings-links a:is(:hover,:focus-visible){color:var(--surface);background:var(--accent)}
+#settings-panel h2{scroll-margin-top:44px;display:flex;align-items:center;gap:10px;font-size:17px}
+#settings-panel h2::before{content:"";width:4px;height:17px;border-radius:3px;background:var(--accent)}
+#settings-panel :is(input,select,button){font-size:14px}
+#settings-panel :is(input,select):not([type=checkbox]){color:CanvasText;min-height:42px}
+#settings-panel small{font-weight:400;line-height:1.65}
+#settings-panel .sync-toggle{cursor:pointer;gap:10px}
+.sync-toggle input{appearance:none;flex:none;width:38px;height:22px;padding:3px;border:0;border-radius:12px;background:var(--muted);cursor:pointer}
+.sync-toggle input::before{content:"";display:block;width:16px;height:16px;border-radius:50%;background:var(--surface)}
+.sync-toggle input:checked{background:var(--accent)}
+.sync-toggle input:checked::before{transform:translateX(16px)}
+.sync-toggle input:disabled{opacity:.55;cursor:default}
+#sync-settings-help,#leaderboard-settings-help{margin-top:-5px}
+#settings-form{display:grid;gap:14px;padding-bottom:12px}
+#settings-form button{justify-self:start}
+#settings-panel .settings-status:not(:empty),#settings-notice{background:var(--soft);padding:9px 12px;border-radius:8px}
+#leaderboard-empty{padding:22px;text-align:center;border:1px dashed var(--line);border-radius:10px;background:var(--soft)}
+.leaderboard-plan{background:var(--soft)}
+.leaderboard-plan legend{color:var(--accent)}
+#settings-panel [data-remove-plan]{color:var(--danger)}
+.group-list label:not(:has(:checked)){background:var(--surface)}
+#leaderboard-settings-form > .leaderboard-actions{justify-content:space-between;border-top:1px solid var(--line);padding-top:16px}
+@media(min-width:900px){
+  #settings-panel{grid-template-columns:minmax(0,2fr) minmax(300px,1fr)}
+  .settings-links,#rating-history,[aria-labelledby=leaderboard-settings-title]{grid-column:1/-1}
+  .leaderboard-fields{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:760px){
+  .settings-links{display:grid;grid-template-columns:repeat(2,1fr)}
+  #settings-panel .section-title{flex-direction:row;align-items:center;flex-wrap:wrap}
+  #settings-panel .settings-note{margin-inline:18px}
+  .leaderboard-actions button,.group-tools button{flex:auto}
+  #settings-panel button[type=submit]{width:100%}
+}
+@media(forced-colors:active){
+  .sync-toggle input{appearance:auto}
+  .sync-toggle input::before{display:none}
+}
