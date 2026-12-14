@@ -1,3 +1,5 @@
+import { loadQueries } from "./queries.js";
+import { loadDebugger } from "./query-debug.js";
 import { formatTotalRt, setupRatingHistory } from "./rating-history.js";
 
 const bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
@@ -1171,19 +1173,23 @@ async function syncSettings(section) {
   }
 }
 
+const tabs = ["users", "bot", "medals", "queries", "query-debug", "settings"];
 async function tab(name, historyOwner, force = false) {
   state.tab = name;
   clearTimeout(syncPoll);
   if (name !== "users") state.accountVersion++;
-  for (const key of ["users", "bot", "medals", "settings"]) {
+  for (const key of tabs) {
     $(`${key}-panel`).hidden = key !== name;
     if (key === name) $(`tab-${key}`).setAttribute("aria-current", "page"); else $(`tab-${key}`).removeAttribute("aria-current");
   }
-  $("account-footnote").hidden = name === "settings" || name === "medals";
-  $("refresh").textContent = { settings: "刷新配置", medals: "刷新勋章" }[name] || "刷新记录";
+  $("account-footnote").hidden = name !== "users" && name !== "bot";
+  $("refresh").textContent = {
+    settings: "刷新配置", medals: "刷新勋章", queries: "刷新查询", "query-debug": "刷新定义",
+  }[name] || "刷新记录";
   if ($("account-footnote").hidden) notice("", false, "notice");
   const load = {
     users: loadUsers, bot: loadBot, medals: loadMedals,
+    queries: loadQueries, "query-debug": loadDebugger,
     settings: () => (force || !state.settingsReady ? syncSettings() : Promise.resolve()),
   }[name];
   if (name === "settings") {
@@ -1192,10 +1198,9 @@ async function tab(name, historyOwner, force = false) {
   }
   await load();
 }
-$("tab-users").onclick = () => run(() => tab("users"));
-$("tab-bot").onclick = () => run(() => tab("bot"));
-$("tab-medals").onclick = () => run(() => tab("medals"));
-$("tab-settings").onclick = () => run(() => tab("settings"));
+for (const name of tabs) {
+  $("tab-" + name).onclick = () => run(() => tab(name));
+}
 $("refresh-groups").onclick = loadGroups;
 $("refresh").onclick = () => run(() => tab(state.tab, undefined, true), $("refresh"));
 $("settings-form").onsubmit = (event) => {

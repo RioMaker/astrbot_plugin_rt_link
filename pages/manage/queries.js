@@ -27,7 +27,7 @@ function element(tag, text) {
 }
 
 function notice(text, error = false) {
-  const node = $("notice");
+  const node = $("queries-notice");
   node.textContent = text;
   node.classList.toggle("error", error);
   node.hidden = !text;
@@ -131,8 +131,11 @@ async function history(id) {
   $("history-panel").hidden = false;
 }
 
+let requestId = 0;
 async function load() {
+  const current = ++requestId;
   const data = await bridge.apiGet("admin/queries");
+  if (current !== requestId) return;
   const before = $("template").value;
   actions = data.actions;
   $("template").replaceChildren(...Object.entries(actions).map(([key, action]) => new Option(action.label, key)));
@@ -172,16 +175,13 @@ $("form").addEventListener("submit", (event) => {
   }, $("save"));
 });
 
-perform(async () => {
-  try {
-    if (!bridge) throw new Error("请从 AstrBot 管理面板打开此页面。");
-    const setTheme = ({ isDark }) => { document.documentElement.dataset.theme = isDark ? "dark" : "light"; };
-    setTheme(await bridge.ready());
-    const detach = bridge.onContext?.(setTheme);
-    if (typeof detach === "function") window.addEventListener("beforeunload", detach, { once: true });
-    await load();
-  } catch (error) {
-    if ($("items").textContent === "正在读取…") $("items").textContent = "暂时无法读取登记查询。";
-    throw error;
-  }
-});
+export function loadQueries() {
+  return perform(async () => {
+    try {
+      await load();
+    } catch (error) {
+      if ($("new").disabled) $("items").textContent = "暂时无法读取登记查询。";
+      throw error;
+    }
+  });
+}

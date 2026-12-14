@@ -3,19 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>用户与可可子账号管理</title>
+  <title>RTLink 管理</title>
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
   <main>
     <header class="heading">
-      <h1>RTLink 账号管理</h1>
+      <h1>RTLink 管理</h1>
       <button id="refresh" type="button" class="secondary">刷新记录</button>
     </header>
-    <nav aria-label="账号管理导航">
+    <nav aria-label="RTLink 管理导航">
       <button id="tab-users" type="button" aria-current="page">用户列表</button>
       <button id="tab-bot" type="button">可可子账号</button>
       <button id="tab-medals" type="button">勋章管理</button>
+      <button id="tab-queries" type="button" aria-controls="queries-panel">查询管理</button>
+      <button id="tab-query-debug" type="button" aria-controls="query-debug-panel">查询调试</button>
       <button id="tab-settings" type="button">配置</button>
     </nav>
     <p id="notice" role="status" aria-live="polite" hidden></p>
@@ -222,7 +224,7 @@
       </section>
       <section class="panel" id="rating-history" aria-labelledby="rating-history-title">
         <div class="section-title">
-          <h2 tabindex="-1" id="rating-history-title" tabindex="-1">RTLink 同步历史</h2>
+          <h2 tabindex="-1" id="rating-history-title">RTLink 同步历史</h2>
           <span class="muted">北京时间</span>
         </div>
         <div class="rating-history-body">
@@ -255,6 +257,55 @@
             </div>
           </div>
         </div>
+      </section>
+    </section>
+    <section id="queries-panel" class="query-panel" aria-labelledby="tab-queries" hidden>
+      <header><div><h2>查询管理</h2><p class="muted">管理群 AI 可调用的谱面查询。</p></div><button id="new" type="button" disabled>新建查询</button></header>
+      <p id="queries-notice" class="query-notice" role="status" aria-live="polite" hidden></p>
+      <div class="layout">
+        <section class="panel">
+          <h3>登记查询</h3>
+          <p id="draft-status" class="muted"></p>
+          <div id="items" class="items">正在读取…</div>
+        </section>
+        <section class="panel" id="edit" hidden>
+          <h3 id="edit-title">查询定义</h3>
+          <form id="form">
+            <label>查询 ID <input id="query-id" required pattern="[a-z][a-z0-9_]{2,39}" maxlength="40" autocomplete="off"></label>
+            <label>名称 <input id="name" required maxlength="32" autocomplete="off"></label>
+            <label>说明 <input id="description" required maxlength="160" autocomplete="off"></label>
+            <div class="controls"><label>白名单动作 <select id="template"></select></label><button id="insert" type="button" class="secondary">添加动作</button></div>
+            <label>动作步骤（JSON） <textarea id="steps" required rows="8" spellcheck="false" maxlength="5000"></textarea></label>
+            <label>调试示例参数（JSON） <textarea id="example" required rows="4" spellcheck="false" maxlength="1500"></textarea></label>
+            <details><summary>参数说明</summary><dl id="parameters"></dl></details>
+            <div class="controls"><button id="save" type="submit">保存草稿</button><button id="cancel" type="button" class="secondary">关闭编辑</button></div>
+          </form>
+        </section>
+        <section class="panel" id="history-panel" hidden>
+          <div class="controls"><h3>版本记录</h3><button id="close-history" type="button" class="secondary">关闭</button></div>
+          <div id="history"></div>
+        </section>
+      </div>
+    </section>
+    <section id="query-debug-panel" class="query-panel" aria-labelledby="tab-query-debug" hidden>
+      <h2>查询调试</h2>
+      <p class="muted">在本地谱面库中试跑查询。不会同步成绩、调用模型或发送群消息。</p>
+      <p id="debug-notice" class="query-notice error" role="status" aria-live="polite" hidden></p>
+      <section class="panel">
+        <form id="run">
+          <label>查询定义 <select id="definition" disabled></select></label>
+          <div class="actions"><button id="use-example" type="button" class="secondary" disabled>载入示例参数</button><button id="try-draft" type="button" class="secondary" disabled>试跑未保存定义</button></div>
+          <label id="draft-label" hidden>未保存的定义（JSON） <textarea id="draft" rows="9" spellcheck="false" maxlength="6000"></textarea></label>
+          <label>查询参数（JSON） <textarea id="args" rows="5" spellcheck="false" maxlength="2000" required></textarea></label>
+          <details><summary>当前定义可用参数</summary><dl id="debug-parameters"></dl></details>
+          <button id="submit" type="submit" disabled>运行查询</button>
+        </form>
+      </section>
+      <section id="output" class="panel" aria-labelledby="output-title" hidden>
+        <h2 id="output-title">实际返回</h2>
+        <p id="meta" class="muted"></p>
+        <div id="results"></div>
+        <details><summary>完整 JSON</summary><pre id="json"></pre></details>
       </section>
     </section>
     <p id="account-footnote" class="footnote">点击「同步成绩」拉取指定来源的最新成绩并计算 Rating。</p>
@@ -328,6 +379,16 @@
       </fieldset>
       <p id="medal-animation-notice" class="muted settings-status" role="status" hidden></p>
       <img id="medal-animation-preview" width="256" height="256" alt="勋章动画预览" hidden>
+    </form>
+  </dialog>
+  <dialog id="delete-dialog" aria-labelledby="delete-title">
+    <form method="dialog">
+      <h2 id="delete-title">删除查询</h2>
+      <p id="delete-message"></p>
+      <div class="controls">
+        <button value="cancel" class="secondary" autofocus>取消</button>
+        <button value="delete" class="danger">删除查询</button>
+      </div>
     </form>
   </dialog>
   <dialog id="confirm-dialog" aria-labelledby="confirm-title">

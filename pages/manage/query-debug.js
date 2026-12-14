@@ -2,6 +2,8 @@ const bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
 const $ = (id) => document.getElementById(id);
 const states = { enabled: "已启用", disabled: "已停用", draft: "草稿", unsaved: "未保存" };
 let catalog;
+let loading;
+let running = false;
 
 function node(tag, text) {
   const element = document.createElement(tag);
@@ -10,8 +12,8 @@ function node(tag, text) {
 }
 
 function showError(message) {
-  $("notice").textContent = message;
-  $("notice").hidden = !message;
+  $("debug-notice").textContent = message;
+  $("debug-notice").hidden = !message;
 }
 
 function decode(id, label) {
@@ -26,7 +28,7 @@ function selection() {
 function useExample(definition) {
   $("args").value = JSON.stringify(definition.example ?? {}, null, 2);
   const inputs = [...new Set(definition.steps.flatMap((step) => step.inputs))].sort();
-  $("parameters").replaceChildren(...inputs.flatMap((key) => [
+  $("debug-parameters").replaceChildren(...inputs.flatMap((key) => [
     node("dt", key), node("dd", catalog.parameters[key] ?? "未识别的参数。"),
   ]));
 }
@@ -53,7 +55,7 @@ function render(response) {
     const entry = node("article", "");
     entry.append(node("h3", catalog.actions[part.action]?.label || part.action));
     const build = node("p", part.buildId ? `谱面库 ${part.buildId}` : "无法读取谱面库版本");
-    build.className = "quiet";
+    build.className = "muted";
     entry.append(build);
     if (part.status === "ok") {
       if (part.reference?.title) entry.append(node("p", `参考谱面 ${hitText(part.reference)}`));
@@ -110,6 +112,8 @@ $("try-draft").addEventListener("click", () => {
 $("run").addEventListener("submit", (event) => {
   event.preventDefault();
   attempt(async () => {
+    if (running) return;
+    running = true;
     $("submit").disabled = true;
     $("submit").textContent = "运行中…";
     $("output").hidden = true;
@@ -118,25 +122,37 @@ $("run").addEventListener("submit", (event) => {
       const spec = $("draft-label").hidden ? { id: selection().definition.id } : { definition: decode("draft", "未保存的定义") };
       render(await bridge.apiPost("admin/queries/run", { ...spec, args }));
     } finally {
-      $("submit").disabled = false;
+      running = false;
+      $("submit").disabled = !catalog.items.length;
       $("submit").textContent = "运行查询";
     }
   });
 });
 
-attempt(async () => {
-  if (!bridge) throw new Error("请从 AstrBot 管理面板打开此页面。");
-  const setTheme = ({ isDark }) => { document.documentElement.dataset.theme = isDark ? "dark" : "light"; };
-  setTheme(await bridge.ready());
-  const detach = bridge.onContext?.(setTheme);
-  if (typeof detach === "function") window.addEventListener("beforeunload", detach, { once: true });
-  catalog = await bridge.apiGet("admin/queries");
-  catalog.items = catalog.items.filter((row) => row.state !== "deleted");
-  if (!catalog.items.length) throw new Error("请先在查询管理页创建或恢复一项定义。");
-  $("definition").replaceChildren(...catalog.items.map((row) => new Option(
+async function refreshDefinitions() {
+  const data = await bridge.apiGet("admin/queries");
+  const previous = catalog && selection();
+  catalog = { ...data, items: data.items.filter((row) => row.state !== "deleted") };
+  const controls = ["definition", "use-example", "try-draft", "submit"];
+  const select = $("definition");
+  select.replaceChildren(...catalog.items.map((row) => new Option(
     `${row.definition.name} · ${states[row.state]} · v${row.version}`, row.definition.id,
   )));
-  if (catalog.items.some((row) => row.definition.id === "find_configuration")) $("definition").value = "find_configuration";
-  selectSaved();
-  for (const id of ["definition", "use-example", "try-draft", "submit"]) $(id).disabled = false;
-});
+  for (const id of controls) $(id).disabled = !catalog.items.length;
+  if (!catalog.items.length) {
+    $("output").hidden = true;
+    throw new Error("请先在「查询管理」创建或恢复一项定义。");
+  }
+  const current = catalog.items.find((row) => row.definition.id === previous?.definition.id);
+  if (current) select.value = current.definition.id;
+  else if (catalog.items.some((row) => row.definition.id === "find_configuration")) select.value = "find_configuration";
+
+  // 切换标签时保留正在试跑的草稿和参数。已保存定义变更时才重新装入示例。
+  if ($("draft-label").hidden && (!current || current.version !== previous.version)) selectSaved();
+}
+
+export function loadDebugger() {
+  if (running) return;
+  if (!loading) loading = attempt(refreshDefinitions).finally(() => { loading = null; });
+  return loading;
+}

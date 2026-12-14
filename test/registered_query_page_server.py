@@ -1,4 +1,4 @@
-"""Loopback fixture serving the actual pages and AdminAPI against synthetic charts."""
+"""Loopback fixture serving the management page and AdminAPI against synthetic charts."""
 
 import asyncio
 import json
@@ -78,14 +78,17 @@ async def serve(path):
             app.router.add_route(methods[0], "/api" + endpoint, wrap(handler))
 
     async def assets(request):
-        page, filename = request.match_info["page"], request.match_info["asset"]
-        if page not in ("queries", "query-debug") or filename not in (
+        filename = request.match_info["asset"]
+        if filename not in (
             "",
             "app.js",
+            "queries.js",
+            "query-debug.js",
+            "rating-history.js",
             "style.css",
         ):
             raise web.HTTPNotFound()
-        return web.FileResponse(ROOT / "pages" / page / (filename or "index.html"))
+        return web.FileResponse(ROOT / "pages" / "manage" / (filename or "index.html"))
 
     async def audit(_):
         return web.json_response(
@@ -97,7 +100,7 @@ async def serve(path):
             }
         )
 
-    app.router.add_get("/{page:queries|query-debug}/{asset:.*}", assets)
+    app.router.add_get("/manage/{asset:.*}", assets)
     app.router.add_get("/test-audit", audit)
     runner = web.AppRunner(app)
     await runner.setup()

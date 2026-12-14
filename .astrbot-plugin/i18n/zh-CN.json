@@ -2,12 +2,6 @@
   "pages": {
     "manage": {
       "title": "RTLink"
-    },
-    "queries": {
-      "title": "RTLink · 查询"
-    },
-    "query-debug": {
-      "title": "RTLink · 调试"
     }
   }
 }

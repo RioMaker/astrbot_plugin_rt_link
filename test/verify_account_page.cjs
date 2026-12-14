@@ -23,6 +23,7 @@ async function main() {
     const file = {
       "/": "index.html", "/app.js": "app.js", "/style.css": "style.css",
       "/rating-history.js": "rating-history.js",
+      "/queries.js": "queries.js", "/query-debug.js": "query-debug.js",
     }[req.url];
     if (!file) { res.writeHead(204); res.end(); return; }
     res.setHeader("Content-Type", file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : "text/html; charset=utf-8");

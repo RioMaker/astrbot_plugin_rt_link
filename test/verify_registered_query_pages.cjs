@@ -1,4 +1,4 @@
-/* Actual WebUI pages and plugin handlers, via an isolated local Dashboard bridge. */
+/* Actual WebUI tabs and plugin handlers, via an isolated local Dashboard bridge. */
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
@@ -24,15 +24,24 @@ async function exercise(base, browser) {
     window.AstrBotPluginView = {
       ready: async () => ({ isDark: false }),
       onContext: (handler) => { window.testTheme = handler; },
-      apiGet: (endpoint, params) => request(endpoint, params),
+      apiGet: (endpoint, params) => endpoint === "admin/users"
+        ? { items: [], stats: { total: 0, bound: 0, unbound: 0 }, page: 1, page_size: 20, total: 0 }
+        : request(endpoint, params),
       apiPost: (endpoint, data) => request(endpoint, null, data),
     };
   });
 
-  await page.goto(base + "/queries/?viewer=other");
-  await page.waitForFunction(() => document.querySelector("#notice").textContent.includes("仅限"));
+  await page.goto(base + "/manage/?viewer=other");
+  await page.locator("#tab-queries").click();
+  await page.waitForFunction(() => document.querySelector("#queries-notice").textContent.includes("仅限"));
   assert.equal(await page.locator("#new").isDisabled(), true);
-  await page.goto(base + "/queries/");
+  await page.goto(base + "/manage/");
+  assert.equal(await page.locator("#users-panel").isVisible(), true);
+  assert.equal(await page.evaluate(() => {
+    const ids = Array.from(document.querySelectorAll("[id]"), el => el.id);
+    return new Set(ids).size === ids.length;
+  }), true);
+  await page.getByRole("button", { name: "查询管理", exact: true }).click();
   const builtin = page.locator('[data-query-id="find_configuration"]');
   await builtin.waitFor();
   await builtin.getByRole("button", { name: "停用" }).click();
@@ -43,6 +52,14 @@ async function exercise(base, browser) {
   await page.locator("#name").fill("跨小节配置");
   await page.locator("#description").fill("从当前公共曲库查找跨小节配置。");
   await page.locator("#example").fill('{"pattern":"12122121","bpm":120}');
+  await page.locator("#tab-query-debug").click();
+  await page.waitForFunction(() => !document.querySelector("#submit").disabled);
+  await page.locator("#args").fill('{"bpm":125}');
+  await page.locator("#tab-queries").click();
+  await page.locator("#tab-query-debug").click();
+  assert.equal(await page.locator("#args").inputValue(), '{"bpm":125}');
+  await page.locator("#tab-queries").click();
+  assert.equal(await page.locator("#name").inputValue(), "跨小节配置");
   await page.locator("#save").click();
   const manual = page.locator('[data-query-id="my_config"]');
   await manual.getByText(/草稿 · v1/).waitFor();
@@ -61,7 +78,10 @@ async function exercise(base, browser) {
   await manual.getByRole("button", { name: "恢复" }).click();
   await manual.getByText(/已停用 · v5/).waitFor();
 
-  await page.goto(base + "/query-debug/");
+  await page.getByRole("button", { name: "查询调试", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('#definition option[value="my_config"]'));
+  assert.equal(await page.locator("#queries-panel").isHidden(), true);
+  assert.equal(await page.locator("#tab-query-debug").getAttribute("aria-current"), "page");
   await page.waitForFunction(() => !document.querySelector("#submit").disabled);
   await page.locator("#args").fill('{"pattern":"12122121","bpm":120}');
   await page.locator("#submit").click();
@@ -84,12 +104,18 @@ async function exercise(base, browser) {
   assert.match(await page.locator("#meta").innerText(), /未保存/);
   await page.locator("#args").fill('{"pattern":"12122121","owner_id":"123"}');
   await page.locator("#submit").click();
-  await page.locator("#notice").waitFor();
-  assert.match(await page.locator("#notice").innerText(), /越权/);
+  await page.locator("#debug-notice").waitFor();
+  assert.match(await page.locator("#debug-notice").innerText(), /越权/);
   await page.setViewportSize({ width: 390, height: 800 });
   await page.evaluate(() => window.testTheme({ isDark: true }));
   assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.locator("#tab-queries").click();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.locator("#tab-query-debug").click();
+  assert.match(await page.locator("#args").inputValue(), /owner_id/);
+  await page.locator("#tab-users").click();
+  assert.equal(await page.locator("#query-debug-panel").isHidden(), true);
   assert.deepEqual(errors, []);
   const endpoint = base + "/api/rt_link/admin/queries/run";
   const body = {id: "find_configuration", args: {pattern: "12122121", bpm: 120}};
