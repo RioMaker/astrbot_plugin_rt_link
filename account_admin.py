@@ -114,6 +114,7 @@ class AccountAdmin:
         source_bindings,
         latest_by_source,
         cache_by_source,
+        attempts,
         known,
         history,
     ):
@@ -159,6 +160,16 @@ class AccountAdmin:
             rating_at = (
                 _last_sync_at(cache.get("profileSyncedAt")) if matches else None
             )
+            attempt = attempts.get(source)
+            last_auto = None
+            if (
+                binding and attempt
+                and str(binding.get("player_id") or "") == attempt["game_player_id"]
+                and str(server) == attempt["server"]
+            ):
+                last_auto = {
+                    key: attempt[key] for key in ("attempted_at", "attempt", "result", "detail")
+                }
             rating_state = "unbound"
             if binding:
                 if current and cache.get("ratingUnavailable") is True:
@@ -177,6 +188,8 @@ class AccountAdmin:
                     "server": str(server),
                     "binding_origin": saved.get("binding_origin"),
                     "last_sync_at": synced_at or rating_at,
+                    "last_success_at": rating_at,
+                    "auto_sync": last_auto,
                     "rating_at": rating_at if rating is not None else None,
                     "rating": rating,
                     "rating_state": rating_state,
@@ -214,6 +227,7 @@ class AccountAdmin:
             source_bindings = {}
             latest_by_source = {}
             cache_by_source = {}
+            attempts = {}
             for source, service in self.router.services.items():
                 binding = await service._binding(owner)
                 source_bindings[source] = binding
@@ -233,6 +247,9 @@ class AccountAdmin:
                         cache_by_source[source] = await asyncio.to_thread(
                             service.db.get_rating_cache, owner
                         )
+                        attempts[source] = (
+                            await asyncio.to_thread(service.db.get_auto_sync_attempts, [owner])
+                        ).get(owner)
             return self._project_account(
                 owner,
                 name,
@@ -240,6 +257,7 @@ class AccountAdmin:
                 source_bindings,
                 latest_by_source,
                 cache_by_source,
+                attempts,
                 known,
                 history,
             )
@@ -301,6 +319,7 @@ class AccountAdmin:
             selections = await self.router.selection_store.load()
             latest_map = {key: {} for key in self.router.services}
             cache_map = {key: {} for key in self.router.services}
+            attempt_map = {key: {} for key in self.router.services}
             for key, service in self.router.services.items():
                 if service.db is None or not page_owners:
                     continue
@@ -325,6 +344,9 @@ class AccountAdmin:
                     cache_map[key] = await asyncio.to_thread(
                         service.db.get_rating_caches, bound_owners
                     )
+                    attempt_map[key] = await asyncio.to_thread(
+                        service.db.get_auto_sync_attempts, bound_owners
+                    )
             rows = []
             for owner in page_owners:
                 selected = selections.get(owner, "kinoko")
@@ -338,6 +360,7 @@ class AccountAdmin:
                         {key: bindings[key].get(owner) for key in self.router.services},
                         {key: latest_map[key].get(owner) for key in self.router.services},
                         {key: cache_map[key].get(owner) for key in self.router.services},
+                        {key: attempt_map[key].get(owner) for key in self.router.services},
                         known,
                         history,
                     )
@@ -718,7 +741,11 @@ class AdminAPI:
     async def save_settings(self):
         data = await self._json_body(max_size=64 * 1024)
         key = "ai_query_limit_per_message"
-        update_schedule = data.keys() == AUTO_SYNC_DEFAULTS.keys()
+        # A page kept open during an upgrade still posts the original five fields.
+        update_schedule = data.keys() in (
+            AUTO_SYNC_DEFAULTS.keys(),
+            AUTO_SYNC_DEFAULTS.keys() - {"auto_sync_interval_seconds"},
+        )
         update_leaderboard = data.keys() in (
             {"leaderboard_enabled"},
             {"leaderboard_enabled", "leaderboard_schedules"},

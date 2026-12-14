@@ -66,6 +66,9 @@
 @media(max-width:760px){.sync-settings-form{padding:18px}}
 .user-identity .name,.origin-entry{display:block;min-width:7rem;max-width:15rem;white-space:normal;overflow-wrap:anywhere}
 .origin-entry+.origin-entry{margin-top:6px}
+.auto-sync-state{margin-top:4px;max-width:16rem;white-space:normal;overflow-wrap:anywhere}
+.auto-sync-state.attention{color:var(--danger)}
+.auto-sync-state span{display:block}
 .user-identity button.name{background:none;color:var(--accent);border:0;padding:4px 0;text-align:left}
 .user-identity button.name:hover{text-decoration:underline}
 .medal-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:8px 0 20px}

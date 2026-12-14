@@ -5,11 +5,12 @@ import re
 import ssl
 import urllib.error
 import urllib.request
+from http.client import HTTPException
 
 if __package__:
-    from .api_client import KinokoAPIError
+    from .api_client import KinokoAPIError, retry_after_seconds
 else:
-    from api_client import KinokoAPIError
+    from api_client import KinokoAPIError, retry_after_seconds
 
 
 class SakuraAPIError(KinokoAPIError):
@@ -80,8 +81,11 @@ class SakuraClient:
             return payload
         except urllib.error.HTTPError as error:
             messages = {400: "请求格式不合法", 401: "token 无效、已轮换或已撤销", 404: "绑定或本地成绩不存在", 429: "请求过于频繁，请稍后重试", 502: "上游成绩拉取失败"}
-            raise SakuraAPIError(f"Sakura HTTP {error.code}：{messages.get(error.code, '请求失败')}") from None
-        except (urllib.error.URLError, TimeoutError, OSError):
-            raise SakuraAPIError("Sakura 网络请求失败或超时，请稍后重试。") from None
+            raise SakuraAPIError(
+                f"Sakura HTTP {error.code}：{messages.get(error.code, '请求失败')}",
+                status=error.code, retry_after=retry_after_seconds(error.headers),
+            ) from None
+        except (HTTPException, OSError):
+            raise SakuraAPIError("Sakura 网络请求失败或超时，请稍后重试。", temporary=True) from None
         except (ValueError, TypeError):
             raise SakuraAPIError("Sakura 响应格式错误。") from None

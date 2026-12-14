@@ -3,18 +3,64 @@
 import asyncio
 import re
 from calendar import monthrange
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
+
+if __package__:
+    from .api_client import KinokoAPIError
+else:
+    from api_client import KinokoAPIError
 
 BEIJING = timezone(timedelta(hours=8))
 WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+DEFAULT_INTERVAL = 10
+RETRY_DELAYS = (30, 60, 120)
 AUTO_SYNC_DEFAULTS = {
     "auto_sync_enabled": False,
     "auto_sync_frequency": "daily",
     "auto_sync_time": "04:00",
     "auto_sync_weekday": "周一",
     "auto_sync_month_day": 1,
+    "auto_sync_interval_seconds": DEFAULT_INTERVAL,
 }
+
+
+@dataclass
+class SyncAttempt:
+    """Only fixed labels and numeric HTTP codes may reach the log or dashboard."""
+
+    issues: dict[str, str] = field(default_factory=dict)
+    retryable: bool = False
+    cooldown: int = 0
+    stage: str = "读取绑定失败"
+
+    def request_failed(self, feed, error):
+        reason = "响应格式或账号校验失败"
+        if isinstance(error, KinokoAPIError):
+            if error.status is not None:
+                reason = f"HTTP {error.status}"
+            elif error.temporary:
+                reason = "网络超时或中断"
+            if error.status == 429:
+                self.cooldown = max(self.cooldown, error.retry_after or 60)
+            elif error.temporary and error.retry_after:
+                self.cooldown = max(self.cooldown, error.retry_after)
+            if error.status in (401, 403):
+                self.retryable = False
+            else:
+                self.retryable |= error.temporary
+        elif isinstance(error, OSError):
+            reason = "网络超时或中断"
+            self.retryable = True
+        else:
+            reason = "接口请求异常"
+        self.issues[feed] = reason
+
+    def detail(self, ok):
+        notes = [f"{feed} {reason}" for feed, reason in self.issues.items()]
+        if not ok and (self.stage or not notes):
+            notes.append(self.stage or "请求成绩失败")
+        return "，".join(notes)
 
 
 @dataclass(frozen=True)
@@ -23,6 +69,7 @@ class SyncSchedule:
     at: time
     weekday: int = 0
     month_day: int = 1
+    interval_seconds: int = DEFAULT_INTERVAL
 
     @classmethod
     def from_config(cls, config):
@@ -38,17 +85,29 @@ class SyncSchedule:
         ):
             raise ValueError("自动同步时间须使用北京时间 HH:MM 格式，例如 04:00。")
         at = time.fromisoformat(value.strip())
+        interval = config["auto_sync_interval_seconds"]
+        if type(interval) is not int or not 1 <= interval <= 300:
+            raise ValueError("自动同步账号间隔须为 1 到 300 秒的整数。")
         if frequency == "weekly":
             weekday = config["auto_sync_weekday"]
             if weekday not in WEEKDAYS:
                 raise ValueError("每周自动同步须选择周一至周日。")
-            return cls(frequency, at, weekday=WEEKDAYS.index(weekday))
+            return cls(frequency, at, weekday=WEEKDAYS.index(weekday), interval_seconds=interval)
         if frequency == "monthly":
             day = config["auto_sync_month_day"]
             if type(day) is not int or not 1 <= day <= 31:
                 raise ValueError("每月自动同步日期须为 1 到 31 的整数。")
-            return cls(frequency, at, month_day=day)
-        return cls(frequency, at)
+            return cls(frequency, at, month_day=day, interval_seconds=interval)
+        return cls(frequency, at, interval_seconds=interval)
+
+    def rotation(self, scheduled_at):
+        """Advance by one slot per scheduled period, including across restarts."""
+        day = scheduled_at.astimezone(BEIJING).date()
+        if self.frequency == "monthly":
+            return day.year * 12 + day.month
+        if self.frequency == "weekly":
+            return day.toordinal() // 7
+        return day.toordinal()
 
     def next_run(self, after: datetime) -> datetime:
         """Return the first scheduled time strictly after the given time."""
@@ -104,7 +163,11 @@ class AutoScoreSync:
                 return
 
             try:
-                await self.service.sync_bound_scores(self._stop, self.logger)
+                await self.service.sync_bound_scores(
+                    self._stop, self.logger,
+                    interval_seconds=self.schedule.interval_seconds,
+                    rotation=self.schedule.rotation(scheduled_at),
+                )
             except Exception as error:  # noqa: BLE001 -- keep background scheduler alive
                 self.logger.warning(
                     f"rt_link：自动同步任务发生异常（{type(error).__name__}），等待下一次计划重试。"

@@ -1,14 +1,27 @@
 """按用户选择路由到独立成绩服务，凭据和成绩历史按来源隔离，勋章归属 QQ。"""
 
 import asyncio
-from collections import defaultdict
+import sqlite3
+from collections import Counter, defaultdict
 
 if __package__:
+    from .auto_sync import DEFAULT_INTERVAL, RETRY_DELAYS, SyncAttempt
     from .medals import MedalService
 else:
+    from auto_sync import DEFAULT_INTERVAL, RETRY_DELAYS, SyncAttempt
     from medals import MedalService
 
 SOURCE_NAMES = {"kinoko": "菌菌", "sakura": "Sakura"}
+
+
+async def _wait_for_stop(stop, seconds):
+    """Inter-account waits must not hold a user lock or delay a plugin reload."""
+    if seconds and not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=seconds)
+        except asyncio.TimeoutError:  # noqa: UP041 -- Python 3.10 uses a distinct exception
+            pass
+    return stop.is_set()
 
 
 class MultiSourceService:
@@ -230,42 +243,99 @@ class MultiSourceService:
                 ok, _ = await service.unbind(qq)
                 return ok, f"已解绑 {SOURCE_NAMES[source]}，历史成绩保留。"
 
-    async def sync_bound_scores(self, stop: asyncio.Event, logger):
-        """Refresh all bound sources using the same user locks as manual sync."""
-        for source, service in self.services.items():
-            if stop.is_set():
-                return
-            label = SOURCE_NAMES[source]
-            try:
-                owners = tuple(await service.store.load())
-            except Exception:  # noqa: BLE001 -- one store failure must not block other sources
-                logger.warning(f"rt_link：{label} 自动同步无法读取绑定列表。")
-                continue
+    async def sync_bound_scores(self, stop, logger, *, interval_seconds=DEFAULT_INTERVAL, rotation=0):
+        """Throttle each provider independently. Always drain both before closing the databases."""
+        if stop.is_set():
+            return
+        jobs = (
+            self._sync_source(source, stop, logger, interval_seconds, rotation)
+            for source in self.services
+        )
+        results = await asyncio.gather(*jobs, return_exceptions=True)
+        for source, result in zip(self.services, results):
+            if isinstance(result, BaseException):
+                logger.warning(f"rt_link：{SOURCE_NAMES[source]} 自动同步任务异常，已停止该来源。")
 
-            succeeded = failed = 0
-            for owner in owners:
-                if stop.is_set():
+    async def _sync_source(self, source, stop, logger, interval, rotation):
+        service = self.services[source]
+        label = SOURCE_NAMES[source]
+        try:
+            bindings = dict(await service.store.load())
+        except Exception:  # noqa: BLE001 -- the AstrBot binding store is an external boundary
+            logger.warning(f"rt_link：{label} 自动同步无法读取绑定列表。")
+            return
+        owners = list(bindings)
+        pivot = rotation % len(owners) if owners else 0
+        pending = owners[pivot:] + owners[:pivot]
+        outcomes = {}
+        delay = 0
+        for number, backoff in enumerate((0, *RETRY_DELAYS), start=1):
+            if not pending or stop.is_set():
+                break
+            # Finish the first pass before retrying transient failures. A long
+            # Retry-After applies to the next account too, even after partial success.
+            delay = max(delay, backoff)
+            retry = []
+            for owner in pending:
+                if await _wait_for_stop(stop, delay):
                     break
+                delay = 0
                 async with self._users[owner]:
                     if stop.is_set():
                         break
+                    attempt = SyncAttempt()
+                    binding = bindings[owner]
                     try:
-                        binding = await service._binding(owner)
+                        current = await service._binding(owner)
                         if stop.is_set():
                             break
-                        if not binding:
+                        if not current or current != binding:
+                            outcomes.pop(owner, None)
                             continue
-                        ok, _ = await service.force_update(owner)
-                    except Exception:  # noqa: BLE001 -- isolate provider and storage failures per account
+                        ok, _ = await service.force_update(owner, attempt=attempt)
+                    except Exception:  # noqa: BLE001 -- isolate accounts without leaking credentials
                         ok = False
-                    if ok:
-                        succeeded += 1
-                    else:
-                        failed += 1
+                    delay = max(interval, attempt.cooldown)
+                    if not ok and attempt.retryable and number <= len(RETRY_DELAYS):
+                        retry.append(owner)
+                    outcomes[owner] = await self._record_attempt(
+                        source, owner, binding, number, attempt, ok, logger
+                    )
+            pending = retry
 
-            # Provider errors can contain credential-bearing request details.
-            log = logger.warning if failed else logger.info
-            log(f"rt_link：{label} 自动同步成绩，成功 {succeeded}，失败 {failed}。")
+        totals = Counter(outcomes.values())
+        log = logger.warning if totals["failed"] or totals["partial"] else logger.info
+        log(
+            f"rt_link：{label} 自动同步成绩，成功 {totals['success']}，"
+            f"部分成功 {totals['partial']}，失败 {totals['failed']}，"
+            f"未执行 {len(owners) - len(outcomes)}。"
+        )
+
+    async def _record_attempt(self, source, owner, binding, number, attempt, ok, logger):
+        service = self.services[source]
+        status = "success" if ok else "failed"
+        if ok and attempt.issues:
+            status = "partial"
+        detail = attempt.detail(ok)
+        if not isinstance(binding, dict):
+            binding = {}
+        player = str(binding.get("player_id") or "")
+        server = binding.get("server") or service.default_server
+        tail = player[-4:] if player.isdigit() and len(player) > 4 else "****"
+        prefix = f"rt_link：{SOURCE_NAMES[source]} 玩家尾号 {tail} 自动同步"
+        if service.db is not None:
+            try:
+                await asyncio.to_thread(
+                    service.db.record_auto_sync, owner, player, server, source,
+                    number, status, detail,
+                )
+            except (sqlite3.Error, OSError):
+                logger.warning(f"{prefix}状态保存失败。")
+        result = {"success": "成功", "partial": "部分成功", "failed": "失败"}[status]
+        log = logger.info if status == "success" else logger.warning
+        cooldown = f" 冷却至少 {attempt.cooldown} 秒" if attempt.cooldown else ""
+        log(f"{prefix}第 {number} 次{result} {detail}{cooldown}".rstrip())
+        return status
 
     async def _all(self, method):
         sections = []

@@ -65,7 +65,7 @@
           <label class="sync-toggle">
             <input id="auto-sync-enabled" type="checkbox" role="switch" disabled aria-describedby="sync-settings-help">启用成绩自动同步
           </label>
-          <p id="sync-settings-help" class="muted">按计划更新所有已绑定的菌菌和 Sakura 账号的成绩与 Rating。</p>
+          <p id="sync-settings-help" class="muted">菌菌和 Sakura 各自按顺序同步，每轮轮换起点。限流时自动延长等待，临时失败的账号在首轮结束后最多重试 3 次。</p>
           <div class="sync-settings-fields">
             <label>自动同步频率
               <select id="auto-sync-frequency" disabled>
@@ -74,6 +74,10 @@
             </label>
             <label>自动同步时间（北京时间）
               <input id="auto-sync-time" type="time" required disabled>
+            </label>
+            <label>同来源账号间隔（秒）
+              <input id="auto-sync-interval" type="number" min="1" max="300" step="1" required disabled aria-describedby="auto-sync-interval-help">
+              <small id="auto-sync-interval-help">1–300 秒，建议 10 秒。手动查询不受影响。</small>
             </label>
             <label id="sync-weekday-field" hidden>每周同步日
               <select id="auto-sync-weekday" disabled>

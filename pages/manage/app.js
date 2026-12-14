@@ -34,6 +34,7 @@ const saveSettings = $("save-settings");
 const syncEnabled = $("auto-sync-enabled");
 const syncFrequency = $("auto-sync-frequency");
 const syncTime = $("auto-sync-time");
+const syncInterval = $("auto-sync-interval");
 const syncWeekday = $("auto-sync-weekday");
 const syncMonthDay = $("auto-sync-month-day");
 const saveSyncSettings = $("save-sync-settings");
@@ -66,6 +67,12 @@ function ratingText(account, unbound = "当前来源未绑定") {
   return "待同步评级";
 }
 function chip(text, source = "") { return el("span", `chip ${source}`, text); }
+
+function attemptText(attempt) {
+  const result = { success: "成功", partial: "部分成功", failed: "失败" }[attempt.result];
+  const retry = attempt.attempt > 1 ? `（重试 ${attempt.attempt - 1} 次）` : "";
+  return `${result}${retry}`;
+}
 
 function tableMessage(message) {
   const row = el("tr"), cell = el("td", "empty", message);
@@ -100,6 +107,16 @@ function renderUsers(data) {
     for (const source of row.bound_sources) sources.append(chip(names[source], source));
     if (!row.bound_sources.length) sources.append(chip("已解绑", "quiet"));
     sync.append(el("span", "", date(row.last_sync_at)));
+    for (const source of row.sources) {
+      const attempt = source.auto_sync;
+      if (!attempt) continue;
+      const state = el("small", "auto-sync-state", `${names[source.source]}自动同步${attemptText(attempt)} · ${date(attempt.attempted_at)}`);
+      if (attempt.detail) {
+        state.classList.add("attention");
+        state.append(el("span", "", attempt.detail));
+      }
+      sync.append(state);
+    }
     rating.append(el("span", row.rating === null ? "muted" : "rating", ratingText(row)), el("small", "", names[row.current_source]));
     if (row.rating_at) rating.append(el("small", "", `评级于 ${date(row.rating_at)}`));
     action.append(button("个人档案", "secondary", () => openAccount(row.owner_id)));
@@ -199,6 +216,12 @@ function renderAccount(container, account) {
     header.append(badges); card.append(header);
     const dl = el("dl");
     const values = [["玩家 ID", source.player_id || "—"], ["服务器", source.server || "—"], ["最新同步", date(source.last_sync_at)], ["来源 Rating", ratingText(source, "未绑定")]];
+    if (source.bound) values.push(["最近成功", date(source.last_success_at)]);
+    if (source.auto_sync) {
+      const attempt = source.auto_sync;
+      values.push(["自动同步", `${attemptText(attempt)} · ${date(attempt.attempted_at)}`]);
+      if (attempt.detail) values.push(["异常原因", attempt.detail]);
+    }
     for (const [title, value] of values) dl.append(el("dt", "", title), el("dd", "", value));
     card.append(dl);
     const actions = el("div", "actions");
@@ -913,7 +936,7 @@ function updateSettingsControls() {
   $("sync-month-day-field").hidden = !monthly;
   syncWeekday.disabled = disabled || !weekly;
   syncMonthDay.disabled = disabled || !monthly;
-  for (const field of [settingsLimit, saveSettings, syncEnabled, syncFrequency, syncTime, saveSyncSettings, leaderboardEnabled, progressPeriod, saveLeaderboardSettings, addLeaderboardPlan]) {
+  for (const field of [settingsLimit, saveSettings, syncEnabled, syncFrequency, syncTime, syncInterval, saveSyncSettings, leaderboardEnabled, progressPeriod, saveLeaderboardSettings, addLeaderboardPlan]) {
     field.disabled = disabled;
   }
   $("leaderboard-empty").hidden = !state.settingsReady || leaderboardPlans.childElementCount > 0;
@@ -958,6 +981,7 @@ async function syncSettings(section) {
       auto_sync_enabled: syncEnabled.checked,
       auto_sync_frequency: syncFrequency.value,
       auto_sync_time: syncTime.value,
+      auto_sync_interval_seconds: syncInterval.valueAsNumber,
       auto_sync_weekday: syncWeekday.value || "周一",
       auto_sync_month_day: Number.isInteger(monthDay) && monthDay >= 1 && monthDay <= 31 ? monthDay : 1,
     },
@@ -979,6 +1003,7 @@ async function syncSettings(section) {
       syncEnabled.checked = result.auto_sync_enabled === true;
       syncFrequency.value = result.auto_sync_frequency;
       syncTime.value = result.auto_sync_time;
+      syncInterval.value = result.auto_sync_interval_seconds ?? 10;
       syncWeekday.value = result.auto_sync_weekday;
       syncMonthDay.value = result.auto_sync_month_day;
     }

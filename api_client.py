@@ -20,13 +20,40 @@
 
 import json
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from email.utils import parsedate_to_datetime
+from http.client import HTTPException
+from math import ceil
 
 
 class KinokoAPIError(Exception):
     """菌菌 API 调用错误。"""
+
+    def __init__(self, message, *, status=None, retry_after=None, temporary=False):
+        super().__init__(message)
+        # Keep retry decisions independent of untrusted response bodies.
+        self.status = status if isinstance(status, int) else None
+        self.retry_after = retry_after
+        self.temporary = temporary or self.status in (408, 429) or (
+            self.status is not None and 500 <= self.status < 600
+        )
+
+
+def retry_after_seconds(headers):
+    """Retry-After may be seconds or an HTTP date."""
+    value = (headers or {}).get("Retry-After", "").strip()
+    if value.isascii() and value.isdigit() and len(value) <= 10:
+        return int(value)
+    try:
+        when = parsedate_to_datetime(value)
+        if when.tzinfo is None:
+            return None
+        return max(0, ceil(when.timestamp() - time.time()))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -81,11 +108,14 @@ class KinokoClient:
                     detail = str(parsed.get("detail") or "")
             except (ValueError, OSError):
                 detail = ""
-            raise KinokoAPIError(f"HTTP {e.code}: {detail or e.reason}") from None
+            raise KinokoAPIError(
+                f"HTTP {e.code}: {detail or e.reason}",
+                status=e.code, retry_after=retry_after_seconds(e.headers),
+            ) from None
         except urllib.error.URLError as e:
-            raise KinokoAPIError(f"网络错误: {e.reason}") from None
-        except (TimeoutError, OSError):
-            raise KinokoAPIError("网络请求超时或中断，请稍后重试") from None
+            raise KinokoAPIError(f"网络错误: {e.reason}", temporary=True) from None
+        except (HTTPException, OSError):
+            raise KinokoAPIError("网络请求超时或中断，请稍后重试", temporary=True) from None
         except (ValueError, UnicodeDecodeError):
             raise KinokoAPIError("响应不是有效的 JSON 数据") from None
 

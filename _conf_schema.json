@@ -43,6 +43,12 @@
     "hint": "使用 24 小时制 HH:MM，例如 04:30。",
     "default": "04:00"
   },
+  "auto_sync_interval_seconds": {
+    "description": "自动同步账号间隔（秒）",
+    "type": "int",
+    "hint": "同一来源处理完一个账号后再等待 1–300 秒。建议从 10 秒开始。限流时会延长等待，手动查询不受此设置影响。",
+    "default": 10
+  },
   "auto_sync_weekday": {
     "description": "每周同步日",
     "type": "string",

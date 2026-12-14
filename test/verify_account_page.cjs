@@ -44,6 +44,9 @@ async function main() {
       };
       const rows = Array.from({ length: 26 }, (_, i) => derive({ owner_id: String(33000001 + i), name: String(33000001 + i), is_bot: false, current_source: i % 2 ? "sakura" : "kinoko", sources: [source("kinoko", i % 3 !== 0, 9.30678), source("sakura", i % 3 !== 2, i === 1 ? 0 : 8.72)] }));
       rows[0].name = "太鼓玩家";
+      rows[0].sources[1].last_success_at = "2026-10-30T02:32:00Z";
+      rows[0].sources[1].auto_sync = { result: "failed", attempt: 4, attempted_at: "2026-11-02T16:01:00Z", detail: "sakura HTTP 429" };
+      rows[1].sources[0].auto_sync = { result: "partial", attempt: 1, attempted_at: "2026-11-02T16:02:00Z", detail: "hiroba HTTP 503" };
       rows[0].sources[1].binding_origin = { kind: "private", group_id: "44556677", group_name: "太鼓练习群" };
       rows[1].sources[0].binding_origin = { kind: "dashboard" };
       Object.assign(rows[3].sources[1], { rating: null, rating_at: null, rating_state: "no_ratable_scores" });
@@ -75,6 +78,7 @@ async function main() {
         auto_sync_time: "04:00",
         auto_sync_weekday: "周一",
         auto_sync_month_day: 1,
+        auto_sync_interval_seconds: 10,
         leaderboard_enabled: true,
         leaderboard_progress_period: "month",
         leaderboard_schedules: [],
@@ -228,7 +232,8 @@ async function main() {
               typeof plan.enabled === "boolean" &&
               ["previous", "current"].includes(plan.period_mode) &&
               ["day", "week", "month"].includes(plan.period) && Number.isInteger(plan.month_day))) return;
-        if (keys === "auto_sync_enabled,auto_sync_frequency,auto_sync_month_day,auto_sync_time,auto_sync_weekday" &&
+        if (keys === "auto_sync_enabled,auto_sync_frequency,auto_sync_interval_seconds,auto_sync_month_day,auto_sync_time,auto_sync_weekday" &&
+            Number.isInteger(data.auto_sync_interval_seconds) && data.auto_sync_interval_seconds >= 1 && data.auto_sync_interval_seconds <= 300 &&
             typeof data.auto_sync_enabled === "boolean" && /^\d\d:\d\d$/.test(data.auto_sync_time) &&
             Number.isInteger(data.auto_sync_month_day) && data.auto_sync_weekday.startsWith("周")) return;
         throw new Error("无效的配置请求。");
@@ -241,6 +246,8 @@ async function main() {
     assert.match(await page.locator("tbody tr").first().innerText(), /太鼓玩家\s+33000001/);
     assert.match(await page.locator("tbody tr").first().innerText(), /太鼓练习群\s+群号 44556677 · 私聊绑定/);
     assert.match(await page.locator("tbody tr").nth(1).innerText(), /管理页绑定/);
+    assert.match(await page.locator("tbody tr").first().innerText(), /自动同步失败（重试 3 次）.*2026\/11\/03 00:01\s+sakura HTTP 429/);
+    assert.match(await page.locator("tbody tr").nth(1).innerText(), /部分成功.*\s+hiroba HTTP 503/);
     assert.match(await page.locator("tbody tr").nth(2).innerText(), /未记录/);
     const accountRatings = await page.locator("tbody .rating").allTextContents();
     assert(accountRatings.includes("0.00") && accountRatings.includes("9.31"));
@@ -264,6 +271,8 @@ async function main() {
     await page.getByRole("button", { name: "个人档案", exact: true }).click();
     assert.equal(await page.locator("dialog[open] .source-card").count(), 2);
     assert.equal(await page.locator("#dialog-title").innerText(), "太鼓玩家（33000001）");
+    assert.match(await page.locator("#dialog-content").innerText(), /最近成功\s+2026\/10\/30 10:32/);
+    assert.match(await page.locator("#dialog-content").innerText(), /异常原因\s+sakura HTTP 429/);
     const owned = page.locator("#account-dialog .owned-medals");
     assert.match(await owned.innerText(), /初次连结/);
     assert.match(await owned.innerText(), /No\.001/);
@@ -625,12 +634,17 @@ async function main() {
     const enabled = page.getByRole("switch", { name: "启用成绩自动同步" });
     const frequency = page.getByLabel("自动同步频率");
     const time = page.getByLabel("自动同步时间（北京时间）");
+    const interval = page.locator("#auto-sync-interval");
     const weekday = page.getByLabel("每周同步日");
     const monthDay = page.getByRole("spinbutton", { name: "每月同步日" });
     const saveSync = page.getByRole("button", { name: "保存同步设置" });
     const savedSchedule = page.getByText("已保存，自动同步计划已更新。", { exact: true });
     assert.equal(await enabled.isChecked(), false);
     assert.equal(await time.inputValue(), "04:00");
+    assert.equal(await interval.inputValue(), "10");
+    await interval.fill("0");
+    assert.equal(await interval.evaluate(input => input.checkValidity()), false);
+    await interval.fill("15");
     assert.equal(await weekday.isVisible(), false);
     assert.equal(await monthDay.isVisible(), false);
     await enabled.check();
@@ -644,6 +658,7 @@ async function main() {
     assert.equal(await frequency.inputValue(), "weekly");
     assert.equal(await weekday.inputValue(), "周五");
     assert.equal(await time.inputValue(), "06:35");
+    assert.equal(await interval.inputValue(), "15");
     assert.equal(await limit.inputValue(), "0");
     await frequency.selectOption("monthly");
     assert.equal(await weekday.isVisible(), false);

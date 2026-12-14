@@ -278,6 +278,16 @@ CREATE TABLE IF NOT EXISTS sync_state (
     last_sync_ok INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS auto_sync_attempts (
+    owner_id TEXT PRIMARY KEY,
+    game_player_id TEXT NOT NULL,
+    server TEXT NOT NULL,
+    attempted_at TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    result TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
     value_json TEXT,
@@ -602,6 +612,7 @@ class ScoreDatabase:
             self._conn.execute("DELETE FROM scores WHERE player_id=?", (pid,))
             self._conn.execute("DELETE FROM rating_cache WHERE player_id=?", (pid,))
             self._conn.execute("DELETE FROM sync_state WHERE player_id=?", (pid,))
+            self._conn.execute("DELETE FROM auto_sync_attempts WHERE owner_id=?", (pid,))
             self._conn.execute(
                 "DELETE FROM kv WHERE key IN (?, ?)",
                 (f"score_storage_schema:{pid}", f"source_payload:{pid}"),
@@ -911,6 +922,29 @@ class ScoreDatabase:
         return [{'captured_at':row['captured_at'], 'payload':json.loads(zlib.decompress(row['payload_zlib']))} for row in reversed(rows)]
 
     # -- 同步状态 ----------------------------------------------------------
+    def record_auto_sync(self, owner, player, server, provider, attempt, result, detail):
+        """Keep only the latest scheduled attempt. Never overwrite the last good RT on failure."""
+        timestamp = now_iso()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """INSERT OR REPLACE INTO auto_sync_attempts
+                   (owner_id, game_player_id, server, attempted_at, attempt, result, detail)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (owner, player, server, timestamp, attempt, result, detail),
+            )
+            if result == "failed":
+                self._write_sync_state(owner, provider, False, timestamp)
+
+    def get_auto_sync_attempts(self, owners):
+        if not owners:
+            return {}
+        marks = ",".join("?" for _ in owners)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM auto_sync_attempts WHERE owner_id IN ({marks})", tuple(owners)
+            ).fetchall()
+        return {row["owner_id"]: dict(row) for row in rows}
+
     def set_sync_state(self, player_id: str, source: str, ok: bool) -> None:
         with self._lock, self._conn:
             self._write_sync_state(player_id, source, ok, now_iso())

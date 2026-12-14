@@ -744,6 +744,7 @@ def test_dashboard_auto_sync_saves_and_replaces_running_schedule(system):
             "auto_sync_frequency": "weekly",
             "auto_sync_weekday": "周五",
             "auto_sync_time": "03:42",
+            "auto_sync_interval_seconds": 15,
         }
 
         async def post(data):
@@ -755,6 +756,8 @@ def test_dashboard_auto_sync_saves_and_replaces_running_schedule(system):
             {"auto_sync_time": "24:00"},
             {"auto_sync_weekday": "周八"},
             {"auto_sync_month_day": 32},
+            {"auto_sync_interval_seconds": 0},
+            {"auto_sync_interval_seconds": 301},
             {"sync_ttl": 30},
         ):
             assert (await post(weekly | invalid))[1] == 400
@@ -764,9 +767,13 @@ def test_dashboard_auto_sync_saves_and_replaces_running_schedule(system):
             assert (await post(weekly))[:2] == (weekly, 200)
             first = star.auto_sync
             assert first.schedule.weekday == 4
+            assert first.schedule.interval_seconds == 15
             assert first.schedule.at.isoformat(timespec="minutes") == "03:42"
             assert config.saved == {"ai_query_limit_per_message": 4, **weekly}
             assert (await post(weekly))[1] == 200 and star.auto_sync is first
+            legacy = {k: v for k, v in weekly.items() if k != "auto_sync_interval_seconds"}
+            assert (await post(legacy))[1] == 200 and star.auto_sync is first
+            assert config["auto_sync_interval_seconds"] == 15
 
             monthly = weekly | {
                 "auto_sync_frequency": "monthly",

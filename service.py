@@ -592,14 +592,18 @@ class ScoreService:
     # ------------------------------------------------------------------
     # 同步 / 分析
     # ------------------------------------------------------------------
-    async def _sync(self, qq) -> tuple[bool, str, dict | None]:
+    async def _sync(self, qq, *, attempt=None) -> tuple[bool, str, dict | None]:
         b = await self._binding(qq)
         if not b:
             return False, unbound_message(qq), None
         apikey = b["apikey"]
         player_id = str(b.get("player_id") or "")
         server = b.get("server") or self.default_server
+        if attempt is not None:
+            attempt.stage = "凭据或接口配置无效"
         client = self._client(apikey)
+        if attempt is not None:
+            attempt.stage = ""
 
         if self.provider == "sakura":
             try:
@@ -607,11 +611,29 @@ class ScoreService:
                 payload = normalize_sakura(raw, player_id)
                 actual_server = payload["data"]["playedRecords"]["server"]
                 if actual_server != server:
+                    if attempt is not None:
+                        attempt.stage = "Sakura 服务器已变更，请重新绑定"
                     return False, "Sakura 数据服务器发生变化，请重新绑定。", None
                 fetched = {"sakura": payload}
             except KinokoAPIError as error:
+                if attempt is not None:
+                    attempt.request_failed("sakura", error)
                 detail = str(error).replace(apikey, "[redacted]")
                 return False, f"查询失败：{detail}", None
+        elif attempt is not None:
+            # Scheduled reads are serial. A throttled first request must not
+            # immediately be followed by a second request to the same provider.
+            fetched = {}
+            for feed, fetch in (("kinoko", client.kinoko), ("hiroba", client.hiroba)):
+                try:
+                    fetched[feed] = await asyncio.to_thread(fetch, player_id, server)
+                except (KinokoAPIError, OSError) as error:
+                    fetched[feed] = error
+                    attempt.request_failed(feed, error)
+                    if attempt.cooldown or (
+                        isinstance(error, KinokoAPIError) and error.status in (401, 403)
+                    ):
+                        break
         else:
             results = await asyncio.gather(
                 asyncio.to_thread(client.kinoko, player_id, server),
@@ -664,12 +686,20 @@ class ScoreService:
                 stored[source_name] = payload
                 normalized_by_source[source_name] = normalized
             except rating_mod.RatingError as error:
+                if attempt is not None:
+                    attempt.issues[source_name] = "成绩或账号校验失败"
                 errors[source_name] = str(error).replace(apikey, "[redacted]")
-            except Exception:
+            except Exception:  # noqa: BLE001 -- preserve the other feed on malformed data or I/O errors
+                if attempt is not None:
+                    attempt.issues[source_name] = "成绩解析或存储失败"
                 errors[source_name] = "成绩解析或存储失败"
         if not stored:
             detail = "；".join(f"{k}: {v}" for k, v in errors.items()) or "未知错误"
             return False, f"查询失败：{detail}", None
+        if attempt is not None:
+            # Do not replay a committed score, rating history or medal.
+            attempt.retryable = False
+            attempt.stage = "评级计算或保存失败"
         try:
             for source, payload_for_rating in stored.items():
                 result = await asyncio.to_thread(rating_mod.analyze, payload_for_rating, self.charts)
@@ -982,9 +1012,11 @@ class ScoreService:
             self._logger.error(f"记录 Rating 历史快照失败：{error}")
             return False
 
-    async def force_update(self, qq) -> tuple[bool, str]:
+    async def force_update(self, qq, *, attempt=None) -> tuple[bool, str]:
         """跳过缓存同步当前来源的成绩，有可评级成绩时更新 Rating。"""
-        ok, message, analysis = await self._sync(qq)
+        ok, message, analysis = (
+            await self._sync(qq) if attempt is None else await self._sync(qq, attempt=attempt)
+        )
         if not ok:
             binding = await self._binding(qq)
             if self.db is not None and binding and not await self._score_storage_ready(qq, binding):

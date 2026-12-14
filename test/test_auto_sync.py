@@ -1,16 +1,25 @@
 """Calendar and plugin lifecycle regressions for automatic score sync."""
 
 import asyncio
+import io
 import json
+import urllib.error
 from datetime import datetime, timedelta
+from email.utils import format_datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_command_dispatch import main, mock
-from test_sources import Client, payload
+from test_sources import Client, payload, setup_services
 
+import source_service
+from account_admin import AccountAdmin
 from account_identity import BOT_OWNER_ID
+from api_client import KinokoAPIError, KinokoClient, retry_after_seconds
 from auto_sync import BEIJING, SyncSchedule
+from sakura_client import SakuraAPIError, SakuraClient
+from storage import load_charts
 
 
 @pytest.mark.parametrize(
@@ -46,6 +55,10 @@ def test_schedule_next_run(frequency, after, expected):
         {"auto_sync_frequency": "weekly", "auto_sync_weekday": "周八"},
         {"auto_sync_frequency": "monthly", "auto_sync_month_day": 32},
         {"auto_sync_frequency": "monthly", "auto_sync_month_day": True},
+        {"auto_sync_interval_seconds": True},
+        {"auto_sync_interval_seconds": 0},
+        {"auto_sync_interval_seconds": 301},
+        {"auto_sync_interval_seconds": "20"},
     ],
 )
 def test_schedule_rejects_invalid_settings(config):
@@ -64,6 +77,7 @@ def test_configuration_defaults_match_scheduler():
         if key.startswith("auto_sync_")
     }
     assert defaults["auto_sync_enabled"] is False
+    assert defaults["auto_sync_interval_seconds"] == 10
     assert SyncSchedule.from_config(defaults) == SyncSchedule.from_config({})
     for weekday in schema["auto_sync_weekday"]["options"]:
         SyncSchedule.from_config(
@@ -107,11 +121,16 @@ def test_plugin_scheduled_sync_continues_after_failure_and_refreshes_both_source
             batch = plugin.service.sync_bound_scores
             calls = []
 
-            async def sync(stop, logger):
+            async def sync(stop, logger, **kwargs):
                 calls.append(1)
-                await batch(stop, logger)
+                assert kwargs["interval_seconds"] == 10
+                await batch(stop, logger, **kwargs)
                 completed.set()
 
+            async def skip_wait(stop, seconds):
+                return stop.is_set()
+
+            monkeypatch.setattr(source_service, "_wait_for_stop", skip_wait)
             monkeypatch.setattr(plugin.service, "sync_bound_scores", sync)
             next_run = SyncSchedule.next_run
             monkeypatch.setattr(
@@ -153,7 +172,7 @@ def test_shutdown_waits_for_current_account_and_skips_the_rest(tmp_path, monkeyp
         entered, release = asyncio.Event(), asyncio.Event()
         refreshed = []
 
-        async def force_update(owner):
+        async def force_update(owner, *, attempt):
             refreshed.append(owner)
             entered.set()
             await release.wait()
@@ -163,6 +182,7 @@ def test_shutdown_waits_for_current_account_and_skips_the_rest(tmp_path, monkeyp
         monkeypatch.setattr(
             plugin.service.services["kinoko"], "force_update", force_update
         )
+        monkeypatch.setattr(SyncSchedule, "rotation", lambda self, at: 0)
         monkeypatch.setattr(
             SyncSchedule,
             "next_run",
@@ -180,4 +200,251 @@ def test_shutdown_waits_for_current_account_and_skips_the_rest(tmp_path, monkeyp
         assert refreshed == ["first"]
 
     monkeypatch.setattr(main.StarTools, "get_data_dir", lambda _: tmp_path)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("frequency", ["daily", "weekly", "monthly"])
+def test_rotation_advances_by_schedule_even_across_restart(frequency):
+    config = {"auto_sync_frequency": frequency, "auto_sync_month_day": 31}
+    schedule = SyncSchedule.from_config(config)
+    first = schedule.next_run(datetime(2026, 12, 20, tzinfo=BEIJING))
+    second = schedule.next_run(first)
+    assert SyncSchedule.from_config(config).rotation(second) == schedule.rotation(first) + 1
+
+
+def test_transport_retry_metadata_from_http_status_and_date(monkeypatch):
+    class Opener:
+        def open(self, request, timeout):
+            raise urllib.error.HTTPError(
+                request.full_url, 429, "busy", {"Retry-After": "93"}, io.BytesIO(b"{}")
+            )
+
+    monkeypatch.setattr("urllib.request.build_opener", lambda *args: Opener())
+    for fetch, exc in (
+        (KinokoClient("tk_fake").kinoko, KinokoAPIError),
+        (SakuraClient("s" * 48).fetch, SakuraAPIError),
+    ):
+        with pytest.raises(exc) as caught:
+            fetch()
+        assert caught.value.temporary and caught.value.status == 429
+        assert caught.value.retry_after == 93
+    later = datetime.now(BEIJING) + timedelta(seconds=90)
+    assert 87 <= retry_after_seconds({"Retry-After": format_datetime(later)}) <= 91
+    assert retry_after_seconds({"Retry-After": "bad header"}) is None
+    assert retry_after_seconds(None) is None
+
+
+@pytest.fixture
+def scheduled(tmp_path):
+    router, kinoko, sakura = setup_services(tmp_path, load_charts("resource/charts.v1.json.gz"))
+    messages = []
+    logger = SimpleNamespace(info=messages.append, warning=messages.append)
+    try:
+        yield router, kinoko, sakura, logger, messages
+    finally:
+        for service in router.services.values():
+            service.db.close()
+
+
+def test_throttle_before_next_owner_then_retry_at_tail_without_holding_locks(scheduled, monkeypatch):
+    router, client, _, logger, lines = scheduled
+    service = router.services["kinoko"]
+    events = []
+    original = client.kinoko
+    failed = False
+
+    def throttle(*args):
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise KinokoAPIError("tk_never_print", status=429, retry_after=75)
+        return original(*args)
+
+    async def wait(stop, seconds):
+        if seconds:
+            assert not any(lock.locked() for lock in router._users.values())
+            events.append(seconds)
+        return stop.is_set()
+
+    async def run():
+        binding = await service._binding("qq")
+        await service.store.save({"other": binding, "qq": binding})
+        real = service.force_update
+
+        async def track(owner, *, attempt):
+            events.append(owner)
+            return await real(owner, attempt=attempt)
+
+        monkeypatch.setattr(service, "force_update", track)
+        monkeypatch.setattr(client, "kinoko", throttle)
+        monkeypatch.setattr(source_service, "_wait_for_stop", wait)
+        await router.sync_bound_scores(asyncio.Event(), logger, interval_seconds=8, rotation=1)
+        assert events == ["qq", 75, "other", 30, "qq"]
+        assert client.calls == 4  # No hiroba request immediately after HTTP 429.
+        assert "tk_never_print" not in str(lines)
+        assert any("HTTP 429" in line for line in lines)
+        assert any("成功 2，部分成功 0，失败 0" in line for line in lines)
+        status = (await AccountAdmin(router).account("qq"))["sources"][0]["auto_sync"]
+        assert status["result"] == "success" and status["attempt"] == 2
+        assert len(service.db.get_rating_sync_history("qq", "001234", "cn")["items"]) == 1
+
+    asyncio.run(run())
+
+
+def test_permanent_and_partial_outcomes_preserve_history_and_redact_detail(scheduled, monkeypatch):
+    router, client, _, logger, messages = scheduled
+    service = router.services["kinoko"]
+    admin = AccountAdmin(router)
+
+    def denied(*args):
+        raise KinokoAPIError("tk_do_not_echo_401", status=401)
+
+    def throttled(*args):
+        raise KinokoAPIError("tk_do_not_echo_429", status=429)
+
+    async def run():
+        monkeypatch.setattr(client, "hiroba", throttled)
+        await router.sync_bound_scores(asyncio.Event(), logger)
+        before = (await admin.account("qq"))["sources"][0]
+        assert before["auto_sync"]["result"] == "partial"
+        assert before["auto_sync"]["detail"] == "hiroba HTTP 429"
+        assert len(service.db.get_score_syncs("qq")) == 1
+        monkeypatch.setattr(client, "kinoko", denied)
+        await router.sync_bound_scores(asyncio.Event(), logger)
+        inventory = await admin.users({})
+        after = inventory["items"][0]["sources"][0]
+        assert after == (await admin.account("qq"))["sources"][0]
+        assert after["auto_sync"]["result"] == "failed"
+        assert after["auto_sync"]["attempt"] == 1
+        assert after["auto_sync"]["detail"] == "kinoko HTTP 401"
+        assert after["last_success_at"] == before["last_success_at"] is not None
+        assert service.db.get_sync_state("qq")["last_sync_ok"] == 0
+        assert len((await admin.rating_history({"owner_id": "qq"}))["items"]) == 1
+        assert "tk_" not in str(messages) + str(inventory)
+        assert "001234" not in str(messages)
+        service.db.reset_current_player("qq")
+        assert (await admin.account("qq"))["sources"][0]["auto_sync"] is None
+
+    asyncio.run(run())
+
+
+def test_retry_limit_backoff_and_rebinding_during_wait(scheduled, monkeypatch):
+    router, client, _, logger, _ = scheduled
+    service = router.services["kinoko"]
+    delays = []
+    calls = []
+
+    def unavailable(*args):
+        calls.append(1)
+        raise KinokoAPIError("service offline", status=503)
+
+    async def wait(stop, seconds):
+        if seconds:
+            delays.append(seconds)
+        return stop.is_set()
+
+    async def run():
+        monkeypatch.setattr(client, "kinoko", unavailable)
+        monkeypatch.setattr(client, "hiroba", unavailable)
+        monkeypatch.setattr(source_service, "_wait_for_stop", wait)
+        await router.sync_bound_scores(asyncio.Event(), logger)
+        assert delays == [30, 60, 120] and len(calls) == 8
+        status = service.db.get_auto_sync_attempts(["qq"])["qq"]
+        assert status["attempt"] == 4 and status["result"] == "failed"
+        assert service.db.get_score_syncs("qq") == []
+
+        async def rebind(stop, seconds):
+            if seconds:
+                await service.store.save({"qq": {"player_id": "new", "apikey": "changed"}})
+            return False
+
+        monkeypatch.setattr(source_service, "_wait_for_stop", rebind)
+        await router.sync_bound_scores(asyncio.Event(), logger)
+        assert len(calls) == 10
+        assert (await AccountAdmin(router).account("qq"))["sources"][0]["auto_sync"] is None
+
+    asyncio.run(run())
+
+
+def test_full_37_owner_rotation_and_interruptible_wait(scheduled, monkeypatch):
+    router, _, _, logger, _ = scheduled
+    service = router.services["kinoko"]
+    events = []
+    paused = asyncio.Event()
+    real_wait = source_service._wait_for_stop
+
+    async def update(owner, *, attempt):
+        events.append(owner)
+        return True, ""
+
+    async def wait(stop, seconds):
+        if seconds:
+            events.append(seconds)
+        return False
+
+    async def interruptible(stop, seconds):
+        if seconds:
+            paused.set()
+        return await real_wait(stop, seconds)
+
+    async def run():
+        binding = await service._binding("qq")
+        await service.store.save({str(i): binding for i in range(37)})
+        monkeypatch.setattr(service, "force_update", update)
+        monkeypatch.setattr(source_service, "_wait_for_stop", wait)
+        await router.sync_bound_scores(asyncio.Event(), logger, rotation=36)
+        assert events[::2] == ["36"] + [str(i) for i in range(36)]
+        assert events[1::2] == [10] * 36
+        events.clear()
+        monkeypatch.setattr(source_service, "_wait_for_stop", interruptible)
+        stop = asyncio.Event()
+        task = asyncio.create_task(router.sync_bound_scores(stop, logger, interval_seconds=300))
+        await asyncio.wait_for(paused.wait(), timeout=3)
+        stop.set()
+        await asyncio.wait_for(task, timeout=1)
+        assert events == ["0"]
+
+    asyncio.run(run())
+
+
+def test_kinoko_cooldown_releases_same_owner_for_sakura(scheduled, monkeypatch):
+    router, client, _, logger, _ = scheduled
+    kinoko = router.services["kinoko"]
+    sakura = router.services["sakura"]
+    cooldown = asyncio.Event()
+    sakura_done = asyncio.Event()
+    actual_update = sakura.force_update
+
+    def throttled(*args):
+        raise KinokoAPIError("busy", status=429)
+
+    async def wait(stop, seconds):
+        if seconds:
+            assert seconds == 60
+            cooldown.set()
+            await sakura_done.wait()
+            stop.set()
+        return stop.is_set()
+
+    async def update(owner, *, attempt):
+        result = await actual_update(owner, attempt=attempt)
+        sakura_done.set()
+        return result
+
+    async def run():
+        await sakura.store.save(await kinoko.store.load())
+        load = sakura.store.load
+
+        async def start_sakura_after_throttle():
+            await cooldown.wait()
+            return await load()
+
+        monkeypatch.setattr(sakura.store, "load", start_sakura_after_throttle)
+        monkeypatch.setattr(sakura, "force_update", update)
+        monkeypatch.setattr(client, "kinoko", throttled)
+        monkeypatch.setattr(source_service, "_wait_for_stop", wait)
+        await asyncio.wait_for(router.sync_bound_scores(asyncio.Event(), logger), timeout=5)
+        assert sakura_done.is_set() and sakura.db.get_scores("qq")
+        assert not kinoko.db.get_scores("qq")
+
     asyncio.run(run())
