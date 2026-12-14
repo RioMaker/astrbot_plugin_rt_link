@@ -105,7 +105,7 @@ def test_plugin_scheduled_sync_continues_after_failure_and_refreshes_both_source
         try:
             await plugin.initialize()
             assert plugin.auto_sync is None
-            assert "暂无自动同步日志" in config.schema["auto_sync_enabled"]["hint"]
+            assert "暂无全员同步日志" in config.schema["auto_sync_enabled"]["hint"]
             config.update(auto_sync_enabled=True, auto_sync_time="invalid")
             await plugin.initialize()
             assert plugin.auto_sync is None
@@ -159,7 +159,7 @@ def test_plugin_scheduled_sync_continues_after_failure_and_refreshes_both_source
             await asyncio.wait_for(plugin.auto_sync.close(), timeout=10)
             assert calls == [1]
             hint = config.schema["auto_sync_enabled"]["hint"]
-            assert "成功 3，失败 1" in hint and "菌菌 1234" in hint
+            assert "定时" in hint and "成功 3，失败 1" in hint and "菌菌 1234" in hint
             assert "broken" not in hint and "001234" not in hint and "synthetic-key" not in hint
             assert "最近一轮" not in str(dict(config))
             config.schema["auto_sync_enabled"]["hint"] = ""
@@ -180,11 +180,12 @@ def test_plugin_scheduled_sync_continues_after_failure_and_refreshes_both_source
     asyncio.run(run())
 
 
-def test_shutdown_waits_for_current_account_and_skips_the_rest(tmp_path, monkeypatch):
+@pytest.mark.parametrize("manual", [False, True])
+def test_shutdown_waits_for_current_account_and_skips_the_rest(tmp_path, monkeypatch, manual):
     async def run():
         plugin = main.RTLinkPlugin(
             mock.Context(),
-            {"chart_library_auto_install": False, "auto_sync_enabled": True},
+            {"chart_library_auto_install": False, "auto_sync_enabled": not manual},
         )
         plugin._kv["bindings"] = {
             "first": {"apikey": "fake"},
@@ -211,16 +212,87 @@ def test_shutdown_waits_for_current_account_and_skips_the_rest(tmp_path, monkeyp
         )
         await plugin.initialize()
         try:
+            if manual:
+                plugin.sync_runner.start(SyncSchedule.for_manual_run(plugin.cfg))
             await asyncio.wait_for(entered.wait(), timeout=5)
+            assert plugin.sync_runner.start(SyncSchedule.for_manual_run(plugin.cfg)) is None
             close = asyncio.create_task(plugin.terminate())
-            await asyncio.wait_for(plugin.auto_sync._stop.wait(), timeout=5)
+            await asyncio.wait_for(plugin.sync_runner._stop.wait(), timeout=5)
             assert not close.done()
         finally:
             release.set()
         await asyncio.wait_for(close, timeout=5)
         assert refreshed == ["first"]
+        assert plugin.sync_runner.current is None
 
     monkeypatch.setattr(main.StarTools, "get_data_dir", lambda _: tmp_path)
+    asyncio.run(run())
+
+
+def test_timer_skips_overlapping_manual_batch_and_keeps_next_schedule(scheduled, monkeypatch):
+    router, _, _, logger, messages = scheduled
+
+    async def run():
+        active, release, next_tick = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        schedule = SyncSchedule.from_config({})
+        executions = []
+
+        async def batch(stop, logger, **options):
+            executions.append(options["progress"].trigger)
+            active.set()
+            await release.wait()
+            assert not stop.is_set()
+
+        async def complete():
+            executions.append("done")
+
+        def next_run(self, after):
+            if not next_tick.is_set():
+                next_tick.set()
+                return after
+            return after + timedelta(days=1)
+
+        monkeypatch.setattr(router, "sync_bound_scores", batch)
+        monkeypatch.setattr(SyncSchedule, "next_run", next_run)
+        runner = main.ScoreSyncRunner(router, logger, complete)
+        manual = runner.start(schedule)
+        await active.wait()
+        timer = main.AutoScoreSync(schedule, runner, logger)
+        timer.start()
+        await asyncio.wait_for(next_tick.wait(), timeout=3)
+        await timer.close()
+        assert not manual.done() and any("跳过重叠" in msg for msg in messages)
+        release.set()
+        await manual
+        assert executions == ["manual", "done"]
+        assert not runner.status()["running_since"] and not runner.error
+
+    asyncio.run(run())
+
+
+def test_failed_manual_batch_releases_slot_and_redacts_internal_errors(scheduled, monkeypatch):
+    router, _, _, logger, messages = scheduled
+
+    async def run():
+        schedule = SyncSchedule.for_manual_run({})
+        original = router.sync_bound_scores
+
+        async def fail(*args, **kwargs):
+            raise OSError("private-error-detail")
+
+        async def complete():
+            messages.append("updated")
+
+        runner = main.ScoreSyncRunner(router, logger, complete)
+        monkeypatch.setattr(router, "sync_bound_scores", fail)
+        await runner.start(schedule)
+        assert runner.status()["sync_error"] and not runner.status()["running_since"]
+        assert "private-error-detail" not in str(messages) + str(runner.status())
+        assert "updated" not in messages
+        monkeypatch.setattr(router, "sync_bound_scores", original)
+        await runner.start(schedule)
+        assert not runner.status()["sync_error"] and "updated" in messages
+
     asyncio.run(run())
 
 

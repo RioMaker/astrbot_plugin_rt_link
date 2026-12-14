@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import mock_astrbot as mock
 import pytest
 
-from auto_sync import AUTO_SYNC_DEFAULTS
+from auto_sync import AUTO_SYNC_DEFAULTS, SyncProgress
 
 mock.install()
 
@@ -18,6 +18,7 @@ from test_direct_query import event, plugin
 from test_sources import setup_services
 
 import main
+import source_service
 from account_admin import AccountAdmin, AdminAPI, AdminError
 from account_identity import BOT_OWNER_ID, BindingChat, QQFriendNicknames
 from api_client import KinokoAPIError
@@ -518,6 +519,7 @@ def make_web_api(router, config=None):
     star = object.__new__(main.RTLinkPlugin)
     star.service, star.context = router, context
     star.cfg = {} if config is None else config
+    star.sync_runner = main.ScoreSyncRunner(router, main.logger, star._refresh_sync_hint)
     star.auto_sync = None
     star._auto_sync_lock = asyncio.Lock()
     star._terminating = False
@@ -548,6 +550,7 @@ def test_dashboard_auth_no_store_and_unload(system):
             "/rt_link/admin/rating-history",
             "/rt_link/admin/rating-history/users",
             "/rt_link/admin/sync-logs",
+            "/rt_link/admin/sync-all",
         ]
         users = routes[0][1]
         assert (await users())[2] == {"Cache-Control": "no-store"}
@@ -739,24 +742,94 @@ def test_dashboard_sync_logs_are_admin_only_and_select_one_run(system):
         api.plugin.db = router.services["kinoko"].db
         read = next(handler for path, handler, *_ in routes if path.endswith("/sync-logs"))
         assert (await read())[0] == {
-            "runs": [], "selected_id": None, "items": [], "running_since": None,
+            "runs": [], "selected_id": None, "items": [], "running_since": None, "sync_error": "",
         }
         api.plugin.db.save_auto_sync_run({"failed": 1}, [{"owner_id": BOT_OWNER_ID}])
         api.plugin.db.save_auto_sync_run({"failed": 0}, [])
-        api.plugin.auto_sync = SimpleNamespace(started_at="2026-12-14T04:00:00+08:00")
+        api.plugin.sync_runner.current = SyncProgress("scheduled", "2026-12-14T04:00:00+08:00")
         data, code, headers = await read()
         assert code == 200 and headers == {"Cache-Control": "no-store"}
         assert data["running_since"] and data["selected_id"] == 2 and not data["items"]
+        assert data["trigger"] == "scheduled"
         web.request.query = {"run_id": "1"}
         assert (await read())[0]["items"][0]["account"] == "可可子"
         for query in ({"run_id": "-1"}, {"run_id": "0"}, {"run_id": "1.2"},
-                      {"run_id": "1" * 25}, {"owner_id": "qq"}):
+                      {"run_id": "1" * 25}, {"owner_id": "qq"}, {"status_only": "0"},
+                      {"run_id": "2", "status_only": "1"}):
             web.request.query = query
             assert (await read())[1] == 400
         web.request.query = {"run_id": "3"}
         assert (await read())[1] == 404
         web.request.username = "api_key:scoped"
         assert (await read())[1] == 403
+
+    asyncio.run(run())
+
+
+def test_manual_batch_works_with_timer_off_and_deduplicates_requests(system, monkeypatch):
+    async def run():
+        router, _, kinoko, sakura = system
+        first, second = router.services.values()
+        binding = await first._binding("qq")
+        await first.store.save({"qq": binding, "other": binding})
+        await second.store.save({BOT_OWNER_ID: binding})
+        config = {
+            "auto_sync_enabled": False, "auto_sync_time": "invalid",
+            "auto_sync_interval_seconds": 13, "auto_sync_max_retries": 0,
+        }
+        before = config.copy()
+        api, web, routes = make_web_api(router, config)
+        api.plugin.db = first.db
+        handlers = {path: handler for path, handler, *_ in routes}
+        start = handlers["/rt_link/admin/sync-all"]
+        read = handlers["/rt_link/admin/sync-logs"]
+        assert next(route[2] for route in routes if route[1] == start) == ["POST"]
+        paused, release = asyncio.Event(), asyncio.Event()
+        waits = []
+
+        async def wait(stop, seconds):
+            if seconds:
+                waits.append(seconds)
+                paused.set()
+                await release.wait()
+            return stop.is_set()
+
+        monkeypatch.setattr(source_service, "_wait_for_stop", wait)
+        web.request.raw = b'{"owner_id":"qq"}'
+        assert (await start())[1] == 400
+        web.request.raw = b"{}"
+        web.request.username = "api_key:scoped"
+        assert (await start())[1] == 403
+        web.request.username = "admin"
+        config["auto_sync_max_retries"] = -1
+        assert (await start())[1] == 400
+        config["auto_sync_max_retries"] = 0
+        runner = api.plugin.sync_runner
+        assert runner.current is None
+        try:
+            responses = await asyncio.wait_for(asyncio.gather(start(), start()), timeout=3)
+            assert sorted(data["started"] for data, _, _ in responses) == [False, True]
+            assert all(code == 200 and h["Cache-Control"] == "no-store" for _, code, h in responses)
+            await asyncio.wait_for(paused.wait(), timeout=5)
+            web.request.query = {"status_only": "1"}
+            status = (await read())[0]
+            assert status["trigger"] == "manual" and status["running_since"]
+            assert status["total"] == 3 and 1 <= status["processed"] <= 2
+            assert "items" not in status and "tk_test" not in str(status)
+            web.request.query = {}
+            assert not (await start())[0]["started"]
+            assert (await read())[0]["runs"] == []
+        finally:
+            release.set()
+            await asyncio.wait_for(runner._task, timeout=5)
+        data = (await read())[0]
+        assert not data["running_since"] and not data["sync_error"]
+        assert len(data["runs"]) == 1 and data["runs"][0]["trigger"] == "manual"
+        assert data["runs"][0]["success"] == 3 and data["runs"][0]["max_retries"] == 0
+        assert waits == [13] and kinoko.calls == 4 and sakura.calls == 1
+        assert api.plugin.auto_sync is None and config == before
+        api.plugin._terminating = True
+        assert (await start())[1] == 503
 
     asyncio.run(run())
 
@@ -1048,7 +1121,7 @@ def test_plugin_wires_persistent_stores_and_routes_and_cleans_up(tmp_path, monke
         assert star.admin_api is not None
         await star.service.known_store.save({"user": {"kinoko": {"player_id": "123"}}})
         assert "known_accounts" in star._kv
-        assert len(context.registered_web_apis) == 17
+        assert len(context.registered_web_apis) == 18
         await star.terminate()
         assert not context.registered_web_apis
 

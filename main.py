@@ -25,7 +25,7 @@ if __package__:
     from .account_admin import register_admin_api, sync_log_hint
     from .account_identity import BOT_NAME, BindingChat, query_owner, sender_nickname
     from .api_client import KinokoClient
-    from .auto_sync import AutoScoreSync, SyncSchedule
+    from .auto_sync import AutoScoreSync, ScoreSyncRunner, SyncSchedule
     from .chart_library import ChartLibrary
     from .chart_library_installer import ChartLibraryInstaller
     from .command_catalog import (
@@ -61,7 +61,7 @@ else:
     from account_admin import register_admin_api, sync_log_hint
     from account_identity import BOT_NAME, BindingChat, query_owner, sender_nickname
     from api_client import KinokoClient
-    from auto_sync import AutoScoreSync, SyncSchedule
+    from auto_sync import AutoScoreSync, ScoreSyncRunner, SyncSchedule
     from chart_library import ChartLibrary
     from chart_library_installer import ChartLibraryInstaller
     from command_catalog import (
@@ -95,7 +95,7 @@ else:
 PLUGIN_NAME = "rt_link"
 PLUGIN_AUTHOR = "Rio"
 PLUGIN_DESC = "太鼓达人成绩查询、AI v2 Rating 与菌菌 / Sakura 账号管理"
-PLUGIN_VERSION = "v0.23.20"
+PLUGIN_VERSION = "v0.23.21"
 
 DEFAULT_AI_QUERY_LIMIT = 2
 REGISTERED_QUERY_TOOL = "query_rtlink_registered"
@@ -263,10 +263,11 @@ class RTLinkPlugin(Star):
         self.query_registry = QueryRegistry(self.data_dir / "registered_queries.sqlite3")
         self.query_executor = QueryExecutor(self.query_registry, library)
         self.query_drafts = DraftGenerator(self.query_registry, self.context, self.cfg)
-        self.admin_api = register_admin_api(self)
+        self.sync_runner = ScoreSyncRunner(self.service, logger, self._refresh_sync_hint)
         self.auto_sync = None
         self._auto_sync_lock = asyncio.Lock()
         self._terminating = False
+        self.admin_api = register_admin_api(self)
 
     async def initialize(self):
         self.chart_installer.start()
@@ -306,7 +307,7 @@ class RTLinkPlugin(Star):
                     # Another save may have arrived while the old batch finished.
                     continue
                 if schedule is not None:
-                    self.auto_sync = AutoScoreSync(schedule, self.service, logger, self._refresh_sync_hint)
+                    self.auto_sync = AutoScoreSync(schedule, self.sync_runner, logger)
                     self.auto_sync.start()
                 return
 
@@ -325,6 +326,7 @@ class RTLinkPlugin(Star):
         async with self._auto_sync_lock:
             if self.auto_sync is not None:
                 await self.auto_sync.close()
+            await self.sync_runner.close()
         await self.chart_installer.close()
         for label, db in (("kinoko", self.db), ("sakura", self.sakura_db)):
             try:

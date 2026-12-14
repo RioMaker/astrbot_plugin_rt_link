@@ -85,6 +85,11 @@ async function main() {
         leaderboard_schedules: [],
       };
       window.audit = []; window.failNext = false;
+      window.batchRequests = [];
+      const progress = () => window.logRunning ? {
+        running_since: "2026-12-14T16:00:00Z", trigger: window.batchRequests.length ? "manual" : "scheduled",
+        processed: 12, total: 40, retries: 0,
+      } : { running_since: null, sync_error: "" };
       const clone = (data) => JSON.parse(JSON.stringify(data));
       window.AstrBotPluginPage = {
         ready: async () => ({ isDark: false }),
@@ -128,6 +133,7 @@ async function main() {
           if (endpoint === "admin/settings") return clone(settings);
           if (endpoint === "admin/sync-logs") {
             if (window.logError) throw new Error("读取同步日志失败");
+            if (query.status_only === "1") return progress();
             if (window.logEmpty) return { runs: [], selected_id: null, items: [] };
             const clean = { failed: 0, success: 2, partial: 0, skipped: 0, recovered: 1, error: "" };
             const run = {
@@ -141,8 +147,8 @@ async function main() {
             const previous = { ...run, ...clean, id: 1, started_at: "2026-12-12T16:00:00Z",
               finished_at: "2026-12-12T16:02:00Z", max_retries: 0, recovered: 0, sources: { kinoko: clean } };
             const selected = Number(query.run_id || 2);
-            return clone({ runs: [run, previous], selected_id: selected,
-              running_since: window.logRunning ? "2026-12-14T16:00:00Z" : null,
+            if (window.batchRequests.length && !window.logRunning) run.trigger = "manual";
+            return clone({ runs: [run, previous], selected_id: selected, ...progress(),
               items: selected === 2 ? [
                 { result: "partial", source: "kinoko", account: "可可子", server: "cn", player_id: "001234",
                   detail: "hiroba HTTP 503", attempt: 1, attempted_at: run.started_at },
@@ -193,6 +199,12 @@ async function main() {
           return clone({ items: players, total: filtered.length, page: p, page_size: size, stats: { total: 26, bound: 26, unbound: 0 } });
         },
         apiPost: async (endpoint, data) => {
+          if (endpoint === "admin/sync-all") {
+            if (window.rejectBatch) throw new Error("启动失败，请刷新日志。");
+            window.batchRequests.push(data);
+            window.logRunning = true;
+            return { started: true, ...progress() };
+          }
           if (endpoint === "admin/medals/change") {
             window.medalAudit.push(data);
             if (window.failMedalChange) {
@@ -272,7 +284,7 @@ async function main() {
     assert.match(await page.locator("tbody tr").first().innerText(), /太鼓玩家\s+33000001/);
     assert.match(await page.locator("tbody tr").first().innerText(), /太鼓练习群\s+群号 44556677 · 私聊绑定/);
     assert.match(await page.locator("tbody tr").nth(1).innerText(), /管理页绑定/);
-    assert.match(await page.locator("tbody tr").first().innerText(), /自动同步失败（重试 3 次）.*2026\/11\/03 00:01\s+sakura HTTP 429/);
+    assert.match(await page.locator("tbody tr").first().innerText(), /全员同步失败（重试 3 次）.*2026\/11\/03 00:01\s+sakura HTTP 429/);
     assert.match(await page.locator("tbody tr").nth(1).innerText(), /部分成功.*\s+hiroba HTTP 503/);
     assert.match(await page.locator("tbody tr").nth(2).innerText(), /未记录/);
     const accountRatings = await page.locator("tbody .rating").allTextContents();
@@ -616,13 +628,36 @@ async function main() {
     await logs.locator("#sync-log-notice.error").waitFor();
     await page.evaluate(() => { window.logError = false; window.logEmpty = true; });
     await refreshLogs.click();
-    assert.match(await logs.innerText(), /暂无自动同步日志/);
+    assert.match(await logs.innerText(), /暂无全员同步日志/);
     assert.equal(await logRun.isVisible(), false);
     await page.evaluate(() => { window.logEmpty = false; window.logRunning = true; });
     await refreshLogs.click();
     assert.match(await logs.innerText(), /同步正在进行/);
     assert.equal(await logRun.inputValue(), "2");
+    const syncAll = page.locator("#sync-all");
+    const batchNotice = page.locator("#sync-all-notice");
+    assert.equal(await syncAll.isEnabled(), false);
+    assert.match(await batchNotice.innerText(), /定时全员同步中/);
+    await page.evaluate(() => { window.logRunning = false; window.rejectBatch = true; });
+    await refreshLogs.click();
+    assert.equal(await syncAll.innerText(), "立即同步所有玩家");
+    assert.equal(await page.locator("#auto-sync-enabled").isChecked(), false);
+    await syncAll.click();
+    assert.match(await batchNotice.innerText(), /启动失败/);
+    await page.evaluate(() => { window.rejectBatch = false; });
+    await page.locator("#auto-sync-interval").fill("12");
+    await syncAll.evaluate(button => { button.click(); button.click(); });
+    assert.equal(await syncAll.isEnabled(), false);
+    assert.match(await batchNotice.innerText(), /手动全员同步中.*12 \/ 40/);
+    assert.deepEqual(await page.evaluate(() => window.batchRequests), [{}]);
+    const syncPanel = page.locator('[aria-labelledby="sync-settings-title"]');
+    await syncPanel.screenshot({ path: path.join(output, "sync-all-mobile-dark.png") });
     await page.evaluate(() => { window.logRunning = false; });
+    await page.getByText(/手动全员同步已结束，成功 2，失败 1/).waitFor({ timeout: 12000 });
+    assert.equal(await syncAll.isEnabled(), true);
+    assert.match(await logRun.locator("option:checked").innerText(), /手动/);
+    assert.equal(await page.locator("#auto-sync-interval").inputValue(), "12");
+    assert.equal(await page.locator("#auto-sync-enabled").isChecked(), false);
 
     const history = page.locator("#rating-history");
     await history.getByText("1 / 2", { exact: true }).waitFor();
@@ -662,6 +697,7 @@ async function main() {
     await page.evaluate(() => window.setTestTheme({ isDark: false }));
     await history.screenshot({ path: path.join(output, "rating-history-desktop.png") });
     await logs.screenshot({ path: path.join(output, "sync-logs-desktop.png") });
+    await syncPanel.screenshot({ path: path.join(output, "sync-all-desktop.png") });
     await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(() => window.setTestTheme({ isDark: true }));
 
@@ -857,7 +893,7 @@ async function main() {
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     assert.equal(await planFrequency.inputValue(), "weekly");
     assert.deepEqual(errors, []);
-    console.log("PASS: account flows, profiles, Rating history, medals, animation cache settings, query limit, auto-sync logs and retries, leaderboard settings, mobile and dark theme.");
+    console.log("PASS: account flows, profiles, Rating history, medals, animation cache settings, query limit, sync-all button, progress, logs, retries, leaderboard settings, mobile and dark theme.");
     console.log(`Screenshots: ${output}`);
   } finally { await browser?.close(); await new Promise((resolve) => server.close(resolve)); }
 }

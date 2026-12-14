@@ -3,7 +3,7 @@
 import asyncio
 import re
 from calendar import monthrange
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, time, timedelta, timezone
 
 if __package__:
@@ -75,6 +75,12 @@ class SyncSchedule:
     max_retries: int = DEFAULT_MAX_RETRIES
 
     @classmethod
+    def for_manual_run(cls, config):
+        # A disabled or invalid calendar must not block a one-off request.
+        keys = ("auto_sync_interval_seconds", "auto_sync_max_retries")
+        return cls.from_config({key: config[key] for key in keys if key in config})
+
+    @classmethod
     def from_config(cls, config):
         config = {
             key: config.get(key, default) for key, default in AUTO_SYNC_DEFAULTS.items()
@@ -134,13 +140,74 @@ class SyncSchedule:
         return candidate if candidate > now else candidate + timedelta(days=1)
 
 
-class AutoScoreSync:
-    def __init__(self, schedule, service, logger, on_complete=None):
-        self.schedule = schedule
+@dataclass
+class SyncProgress:
+    trigger: str
+    running_since: str
+    total: int = 0
+    processed: int = 0
+    retries: int = 0
+
+
+class ScoreSyncRunner:
+    """One plugin-owned batch shared by the timer and Dashboard requests."""
+
+    def __init__(self, service, logger, on_complete):
         self.service = service
         self.logger = logger
         self.on_complete = on_complete
-        self.started_at = None
+        self.current = None
+        self.error = ""
+        self._task = None
+        self._stop = None
+
+    def status(self):
+        if self.current:
+            return asdict(self.current)
+        return {"running_since": None, "sync_error": self.error}
+
+    def start(self, schedule, *, scheduled_at=None, stop=None):
+        # Reserve the slot before yielding to another request or a timer tick.
+        if self.current is not None:
+            return None
+        now = datetime.now(BEIJING)
+        trigger = "scheduled" if scheduled_at is not None else "manual"
+        self.current = SyncProgress(trigger, now.isoformat(timespec="seconds"))
+        self.error = ""
+        self._stop = stop if stop is not None else asyncio.Event()
+        self._task = asyncio.create_task(
+            self._run(schedule, scheduled_at or now), name=f"rtlink-{trigger}-sync-all"
+        )
+        return self._task
+
+    async def _run(self, schedule, at):
+        try:
+            saved = await self.service.sync_bound_scores(
+                self._stop, self.logger, interval_seconds=schedule.interval_seconds,
+                max_retries=schedule.max_retries, rotation=schedule.rotation(at),
+                progress=self.current,
+            )
+            if saved is False:
+                self.error = "本轮全员同步已结束，但日志保存失败。请查看控制台。"
+            else:
+                await self.on_complete()
+        except Exception as error:  # noqa: BLE001 -- keep the timer alive and redact provider errors
+            self.error = "本轮全员同步异常中止，请查看控制台。"
+            self.logger.warning(f"rt_link：全员同步发生异常（{type(error).__name__}）。")
+        finally:
+            self.current = None
+
+    async def close(self):
+        if self._task is not None and not self._task.done():
+            self._stop.set()
+            await self._task
+
+
+class AutoScoreSync:
+    def __init__(self, schedule, runner, logger):
+        self.schedule = schedule
+        self.runner = runner
+        self.logger = logger
         self._stop = asyncio.Event()
         self._task = None
 
@@ -171,22 +238,11 @@ class AutoScoreSync:
                     continue
                 return
 
-            self.started_at = datetime.now(BEIJING).isoformat(timespec="seconds")
-            try:
-                await self.service.sync_bound_scores(
-                    self._stop, self.logger,
-                    interval_seconds=self.schedule.interval_seconds,
-                    max_retries=self.schedule.max_retries,
-                    rotation=self.schedule.rotation(scheduled_at),
-                )
-                if self.on_complete:
-                    await self.on_complete()
-            except Exception as error:  # noqa: BLE001 -- keep background scheduler alive
-                self.logger.warning(
-                    f"rt_link：自动同步任务发生异常（{type(error).__name__}），等待下一次计划重试。"
-                )
-            finally:
-                self.started_at = None
+            task = self.runner.start(self.schedule, scheduled_at=scheduled_at, stop=self._stop)
+            if task is None:
+                self.logger.info("rt_link：全员同步正在进行，跳过重叠的定时同步。")
+            else:
+                await task
             scheduled_at = self.schedule.next_run(
                 max(scheduled_at, datetime.now(BEIJING))
             )

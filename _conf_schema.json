@@ -26,7 +26,7 @@
   "auto_sync_enabled": {
     "description": "启用成绩自动同步",
     "type": "bool",
-    "hint": "按计划同步已绑定的菌菌和 Sakura 账号，包括可可子。查看失败账号和原因，请打开「RTLink → 配置 → 同步日志」。查看个人曲线，请打开「RTLink → 配置 → RTLink 同步历史」。",
+    "hint": "按计划同步已绑定的菌菌和 Sakura 账号，包括可可子。打开「RTLink → 配置」可点击「立即同步所有玩家」，在「同步日志」查看失败账号和原因，在「RTLink 同步历史」查看个人曲线。",
     "obvious_hint": true,
     "default": false
   },

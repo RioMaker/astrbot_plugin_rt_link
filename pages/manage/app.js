@@ -36,6 +36,7 @@ const syncFrequency = $("auto-sync-frequency");
 const syncTime = $("auto-sync-time");
 const syncInterval = $("auto-sync-interval");
 const syncMaxRetries = $("auto-sync-max-retries");
+const syncAll = $("sync-all");
 const syncWeekday = $("auto-sync-weekday");
 const syncMonthDay = $("auto-sync-month-day");
 const saveSyncSettings = $("save-sync-settings");
@@ -111,7 +112,7 @@ function renderUsers(data) {
     for (const source of row.sources) {
       const attempt = source.auto_sync;
       if (!attempt) continue;
-      const state = el("small", "auto-sync-state", `${names[source.source]}自动同步${attemptText(attempt)} · ${date(attempt.attempted_at)}`);
+      const state = el("small", "auto-sync-state", `${names[source.source]}全员同步${attemptText(attempt)} · ${date(attempt.attempted_at)}`);
       if (attempt.detail) {
         state.classList.add("attention");
         state.append(el("span", "", attempt.detail));
@@ -220,7 +221,7 @@ function renderAccount(container, account) {
     if (source.bound) values.push(["最近成功", date(source.last_success_at)]);
     if (source.auto_sync) {
       const attempt = source.auto_sync;
-      values.push(["自动同步", `${attemptText(attempt)} · ${date(attempt.attempted_at)}`]);
+      values.push(["全员同步", `${attemptText(attempt)} · ${date(attempt.attempted_at)}`]);
       if (attempt.detail) values.push(["异常原因", attempt.detail]);
     }
     for (const [title, value] of values) dl.append(el("dt", "", title), el("dd", "", value));
@@ -968,10 +969,71 @@ function renderSyncReport(run, items) {
 }
 
 let logVersion = 0;
+let syncPoll, startingBatch = false, batchRunning = false;
+const triggerName = data => data.trigger === "manual" ? "手动" : "定时";
+
+function updateSyncButton() {
+  syncAll.disabled = state.settingsBusy || !state.settingsReady || startingBatch || batchRunning || $("refresh-sync-logs").disabled;
+  syncAll.textContent = startingBatch ? "正在启动…" : batchRunning ? "全员同步中…" : "立即同步所有玩家";
+}
+
+function showBatchStatus(data) {
+  clearTimeout(syncPoll);
+  const finished = batchRunning && !data.running_since;
+  batchRunning = Boolean(data.running_since);
+  updateSyncButton();
+  if (batchRunning) {
+    const progress = data.total ? `首轮已处理 ${data.processed} / ${data.total} 个绑定，已重试 ${data.retries} 次` : "正在读取绑定";
+    notice(`${triggerName(data)}全员同步中。${progress}。关闭页面后会继续执行。`, false, "sync-all-notice");
+    notice(`${date(data.running_since)} 开始的同步正在进行，结束后将自动刷新日志。`, false, "sync-log-notice");
+    if (state.tab === "settings") syncPoll = setTimeout(checkBatchStatus, 5000);
+  } else if (data.sync_error) {
+    notice(data.sync_error, true, "sync-all-notice");
+  } else if (finished && data.runs?.length) {
+    const run = data.runs[0];
+    const incomplete = run.interrupted || Object.values(run.sources).some(s => s.error);
+    const outcome = incomplete ? "未完整执行" : "已结束";
+    notice(`${triggerName(run)}全员同步${outcome}，成功 ${run.success}，失败 ${run.failed}，部分成功 ${run.partial}，未执行 ${run.skipped}。详见同步日志。`, incomplete, "sync-all-notice");
+  } else {
+    notice("", false, "sync-all-notice");
+  }
+}
+
+async function checkBatchStatus() {
+  const version = logVersion;
+  try {
+    const data = await api("sync-logs", { status_only: "1" });
+    if (version !== logVersion || state.tab !== "settings") return;
+    if (data.running_since) showBatchStatus(data);
+    else await loadSyncLogs();
+  } catch {
+    if (version !== logVersion || state.tab !== "settings") return;
+    notice("暂时无法读取进度，正在重试。", true, "sync-all-notice");
+    syncPoll = setTimeout(checkBatchStatus, 10000);
+  }
+}
+
+syncAll.onclick = async () => {
+  if (syncAll.disabled) return;
+  startingBatch = true;
+  updateSyncButton();
+  try {
+    const data = await bridge.apiPost("admin/sync-all", {});
+    showBatchStatus(data);
+  } catch (error) {
+    notice(error.message || "启动失败，请刷新日志确认任务状态。", true, "sync-all-notice");
+  } finally {
+    startingBatch = false;
+    updateSyncButton();
+  }
+};
+
 async function loadSyncLogs(id) {
   const version = ++logVersion;
+  clearTimeout(syncPoll);
   const picker = $("sync-run"), refresh = $("refresh-sync-logs");
   picker.disabled = refresh.disabled = true;
+  updateSyncButton();
   $("sync-log-report").replaceChildren();
   notice("正在读取同步日志…", false, "sync-log-notice");
   try {
@@ -981,24 +1043,30 @@ async function loadSyncLogs(id) {
     $("sync-run-field").hidden = !run;
     picker.replaceChildren(...data.runs.map(item => {
       const status = item.interrupted || Object.values(item.sources).some(source => source.error) ? " · 未完成" : "";
-      return new Option(`${date(item.started_at)} · 失败 ${item.failed} · 部分成功 ${item.partial}${status}`, item.id);
+      return new Option(`${triggerName(item)} · ${date(item.started_at)} · 失败 ${item.failed} · 部分成功 ${item.partial}${status}`, item.id);
     }));
-    const current = data.running_since ? `${date(data.running_since)} 开始的同步正在进行，结束后请刷新日志。` : "";
-    notice(current || (run ? "" : "暂无自动同步日志。首次定时同步结束后会显示在这里。"), false, "sync-log-notice");
+    notice(run ? "" : "暂无全员同步日志。可点击「立即同步所有玩家」开始。", false, "sync-log-notice");
+    showBatchStatus(data);
     if (run) {
       picker.value = run.id;
       renderSyncReport(run, data.items);
     }
   } catch (error) {
-    if (version === logVersion) notice(error.message || "日志读取失败，请刷新日志。", true, "sync-log-notice");
+    if (version !== logVersion) return;
+    notice(error.message || "日志读取失败，请刷新日志。", true, "sync-log-notice");
+    if (batchRunning && state.tab === "settings") syncPoll = setTimeout(checkBatchStatus, 10000);
   } finally {
-    if (version === logVersion) picker.disabled = refresh.disabled = false;
+    if (version === logVersion) {
+      picker.disabled = refresh.disabled = false;
+      updateSyncButton();
+    }
   }
 }
 $("sync-run").onchange = event => loadSyncLogs(event.target.value);
 $("refresh-sync-logs").onclick = () => loadSyncLogs();
 
 function updateSettingsControls() {
+  updateSyncButton();
   const disabled = state.settingsBusy || !state.settingsReady;
   const weekly = syncFrequency.value === "weekly";
   const monthly = syncFrequency.value === "monthly";
@@ -1105,6 +1173,7 @@ async function syncSettings(section) {
 
 async function tab(name, historyOwner, force = false) {
   state.tab = name;
+  clearTimeout(syncPoll);
   if (name !== "users") state.accountVersion++;
   for (const key of ["users", "bot", "medals", "settings"]) {
     $(`${key}-panel`).hidden = key !== name;

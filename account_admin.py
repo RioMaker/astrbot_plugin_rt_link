@@ -497,13 +497,14 @@ class AccountAdmin:
 
 def sync_log_hint(logs):
     """The host exposes schema metadata separately from our administrator-only API."""
-    link = "在「RTLink → 配置 → 同步日志」查看完整账号和原因，在「RTLink 同步历史」查看个人曲线。"
+    link = "在「RTLink → 配置」可点击「立即同步所有玩家」，在「同步日志」查看完整账号和原因，在「RTLink 同步历史」查看个人曲线。"
     if not logs["runs"]:
-        return f"按计划同步菌菌和 Sakura 账号，包括可可子。暂无自动同步日志。{link}"
+        return f"按计划同步菌菌和 Sakura 账号，包括可可子。暂无全员同步日志。{link}"
     latest = logs["runs"][0]
     started = datetime.fromisoformat(latest["started_at"]).astimezone(BEIJING)
+    trigger = "手动" if latest.get("trigger") == "manual" else "定时"
     text = (
-        f"最近一轮（北京时间 {started:%Y-%m-%d %H:%M}）"
+        f"最近一轮（{trigger}，北京时间 {started:%Y-%m-%d %H:%M}）"
         f"成功 {latest['success']}，失败 {latest['failed']}，"
         f"部分成功 {latest['partial']}，未执行 {latest['skipped']}。"
     )
@@ -555,6 +556,7 @@ class AdminAPI:
             ("rating-history", self.rating_history, "GET"),
             ("rating-history/users", self.rating_history_users, "GET"),
             ("sync-logs", self.sync_logs, "GET"),
+            ("sync-all", self.sync_all, "POST"),
         ):
             section = endpoint.partition("/")[0]
             wrapped = self.guard(
@@ -568,14 +570,15 @@ class AdminAPI:
                     "medals/animation": {"number"},
                     "rating-history": {"owner_id", "source", "player_id", "server", "before"},
                     "rating-history/users": {"q", "page"},
-                    "sync-logs": {"run_id"},
+                    "sync-logs": {"run_id", "status_only"},
                 }.get(endpoint, ()),
             )
             title = {
                 "queries": "RTLink 查询管理",
                 "medals": "RTLink 勋章管理",
                 "rating-history": "RTLink 同步历史",
-                "sync-logs": "RTLink 自动同步日志",
+                "sync-logs": "RTLink 全员同步日志",
+                "sync-all": "RTLink 立即同步所有玩家",
             }.get(section, "RTLink 账号管理")
             self.plugin.context.register_web_api(
                 f"/rt_link/admin/{endpoint}", wrapped, [method], title
@@ -650,8 +653,28 @@ class AdminAPI:
     async def rating_history_users(self):
         return await self.accounts.users(self.web.request.query, details=False)
 
+    async def sync_all(self):
+        if await self._json_body():
+            raise AdminError("全员同步不接受额外参数。")
+        async with self._settings_lock:
+            if self.closed or self.plugin._terminating:
+                raise AdminError("插件正在停用。", 503)
+            runner = self.plugin.sync_runner
+            try:
+                schedule = SyncSchedule.for_manual_run(self.plugin.cfg)
+            except ValueError as error:
+                raise AdminError(str(error)) from error
+            task = runner.start(schedule)
+            return {"started": task is not None, **runner.status()}
+
     async def sync_logs(self):
-        raw_id = self.web.request.query.get("run_id")
+        query = self.web.request.query
+        status = self.plugin.sync_runner.status()
+        if "status_only" in query:
+            if query["status_only"] != "1" or "run_id" in query:
+                raise AdminError("同步状态查询参数无效。")
+            return status
+        raw_id = query.get("run_id")
         if raw_id is not None and not re.fullmatch(r"[1-9][0-9]{0,17}", str(raw_id)):
             raise AdminError("同步轮次无效。")
         data = await asyncio.to_thread(
@@ -659,7 +682,7 @@ class AdminAPI:
         )
         if raw_id is not None and data["selected_id"] is None:
             raise AdminError("该轮日志已过期，请刷新日志。", 404)
-        data["running_since"] = self.plugin.auto_sync.started_at if self.plugin.auto_sync else None
+        data.update(status)
         for item in data["items"]:
             item["account"] = BOT_NAME if item["owner_id"] == BOT_OWNER_ID else item["owner_id"]
         return data

@@ -6,11 +6,21 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 if __package__:
-    from .auto_sync import DEFAULT_INTERVAL, DEFAULT_MAX_RETRIES, SyncAttempt
+    from .auto_sync import (
+        DEFAULT_INTERVAL,
+        DEFAULT_MAX_RETRIES,
+        SyncAttempt,
+        SyncProgress,
+    )
     from .medals import MedalService
     from .storage import now_iso
 else:
-    from auto_sync import DEFAULT_INTERVAL, DEFAULT_MAX_RETRIES, SyncAttempt
+    from auto_sync import (
+        DEFAULT_INTERVAL,
+        DEFAULT_MAX_RETRIES,
+        SyncAttempt,
+        SyncProgress,
+    )
     from medals import MedalService
     from storage import now_iso
 
@@ -270,15 +280,18 @@ class MultiSourceService:
 
     async def sync_bound_scores(
         self, stop, logger, *, interval_seconds=DEFAULT_INTERVAL,
-        max_retries=DEFAULT_MAX_RETRIES, rotation=0,
+        max_retries=DEFAULT_MAX_RETRIES, rotation=0, progress=None,
     ):
         """Throttle each provider independently. Always drain both before closing the databases."""
         if stop.is_set():
             return
-        started_at = now_iso()
+        if progress is None:
+            progress = SyncProgress("scheduled", now_iso())
         reports = {source: _SourceResults() for source in self.services}
         jobs = (
-            self._sync_source(source, stop, logger, interval_seconds, rotation, max_retries, report)
+            self._sync_source(
+                source, stop, logger, interval_seconds, rotation, max_retries, report, progress
+            )
             for source, report in reports.items()
         )
         results = await asyncio.gather(*jobs, return_exceptions=True)
@@ -287,18 +300,19 @@ class MultiSourceService:
         for (source, report), result in zip(reports.items(), results):
             if isinstance(result, BaseException):
                 report.error = "该来源的同步任务异常中止"
-                logger.warning(f"rt_link：{SOURCE_NAMES[source]} 自动同步任务异常，已停止该来源。")
+                logger.warning(f"rt_link：{SOURCE_NAMES[source]} 全员同步任务异常，已停止该来源。")
             counts = report.counts()
             totals.update(counts)
             sources[source] = {**counts, "error": report.error}
             issues.extend(item for item in report.outcomes.values() if item["result"] != "success")
             log = logger.warning if counts["failed"] or counts["partial"] or report.error else logger.info
             log(
-                f"rt_link：{SOURCE_NAMES[source]} 自动同步成绩，成功 {counts['success']}，"
+                f"rt_link：{SOURCE_NAMES[source]} 全员同步成绩，成功 {counts['success']}，"
                 f"部分成功 {counts['partial']}，失败 {counts['failed']}，未执行 {counts['skipped']}。"
             )
         summary = {
-            **totals, "sources": sources, "started_at": started_at, "finished_at": now_iso(),
+            **totals, "sources": sources, "trigger": progress.trigger,
+            "started_at": progress.running_since, "finished_at": now_iso(),
             "interrupted": stop.is_set(), "max_retries": max_retries,
         }
         # Kinoko owns the common database. Do not copy bindings or API responses into it.
@@ -307,19 +321,24 @@ class MultiSourceService:
             try:
                 await asyncio.to_thread(db.save_auto_sync_run, summary, issues)
             except (sqlite3.Error, OSError):
-                logger.warning("rt_link：本轮自动同步日志保存失败。")
+                logger.warning("rt_link：本轮全员同步日志保存失败。")
+                return False
+        return db is not None
 
-    async def _sync_source(self, source, stop, logger, interval, rotation, max_retries, report):
+    async def _sync_source(
+        self, source, stop, logger, interval, rotation, max_retries, report, progress
+    ):
         service = self.services[source]
         label = SOURCE_NAMES[source]
         try:
             bindings = dict(await service.store.load())
         except Exception:  # noqa: BLE001 -- the AstrBot binding store is an external boundary
             report.error = "无法读取绑定列表，账号数量未知"
-            logger.warning(f"rt_link：{label} 自动同步无法读取绑定列表。")
+            logger.warning(f"rt_link：{label} 全员同步无法读取绑定列表。")
             return
         owners = list(bindings)
         report.bound = len(owners)
+        progress.total += report.bound
         pivot = rotation % len(owners) if owners else 0
         pending = owners[pivot:] + owners[:pivot]
         outcomes = report.outcomes
@@ -347,6 +366,8 @@ class MultiSourceService:
                             break
                         if not current or current != binding:
                             outcomes.pop(owner, None)
+                            if number == 1:
+                                progress.processed += 1
                             continue
                         ok, _ = await service.force_update(owner, attempt=attempt)
                     except Exception:  # noqa: BLE001 -- isolate accounts without leaking credentials
@@ -357,6 +378,10 @@ class MultiSourceService:
                     outcomes[owner] = await self._record_attempt(
                         source, owner, binding, number, attempt, ok, logger
                     )
+                    if number == 1:
+                        progress.processed += 1
+                    else:
+                        progress.retries += 1
             pending = retry
 
     async def _record_attempt(self, source, owner, binding, number, attempt, ok, logger):
@@ -370,7 +395,7 @@ class MultiSourceService:
         player = str(binding.get("player_id") or "")
         server = binding.get("server") or service.default_server
         tail = player[-4:] if player.isdigit() and len(player) > 4 else "****"
-        prefix = f"rt_link：{SOURCE_NAMES[source]} 玩家尾号 {tail} 自动同步"
+        prefix = f"rt_link：{SOURCE_NAMES[source]} 玩家尾号 {tail} 全员同步"
         attempted_at = None
         if service.db is not None:
             try:

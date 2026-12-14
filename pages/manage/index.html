@@ -61,8 +61,13 @@
         <a href="#rating-history-title">同步历史</a>
       </div>
       <section class="panel" aria-labelledby="sync-settings-title">
-        <div class="section-title"><h2 tabindex="-1" id="sync-settings-title">成绩自动同步</h2></div>
+        <div class="section-title">
+          <h2 tabindex="-1" id="sync-settings-title">成绩自动同步</h2>
+          <button type="button" id="sync-all" disabled aria-describedby="sync-all-help">立即同步所有玩家</button>
+        </div>
         <form id="sync-settings-form" class="sync-settings-form">
+          <p id="sync-all-help" class="muted">立即同步使用已保存的间隔和重试次数，覆盖菌菌和 Sakura 的全部绑定。定时同步关闭时也能使用。</p>
+          <p id="sync-all-notice" class="muted settings-status" role="status" hidden></p>
           <label class="sync-toggle">
             <input id="auto-sync-enabled" type="checkbox" role="switch" disabled aria-describedby="sync-settings-help">启用成绩自动同步
           </label>
@@ -119,7 +124,7 @@
             <label id="sync-run-field" hidden>同步轮次（北京时间）
               <select id="sync-run"></select>
             </label>
-            <p class="muted">保留最近 30 轮自动同步。不同来源分开计数，每个账号只统计最后一次尝试。</p>
+            <p class="muted">保留最近 30 轮手动和定时全员同步。不同来源分开计数，每个账号只统计最后一次尝试。</p>
           </div>
           <p id="sync-log-notice" class="muted settings-status" role="status" hidden></p>
           <div id="sync-log-report"></div>

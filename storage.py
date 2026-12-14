@@ -958,7 +958,7 @@ class ScoreDatabase:
         }
 
     def record_auto_sync(self, owner, player, server, provider, attempt, result, detail):
-        """Keep only the latest scheduled attempt. Never overwrite the last good RT on failure."""
+        """Keep the latest batch attempt. Never overwrite the last good RT on failure."""
         timestamp = now_iso()
         with self._lock, self._conn:
             self._conn.execute(
