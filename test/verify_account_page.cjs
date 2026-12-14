@@ -79,6 +79,7 @@ async function main() {
         auto_sync_weekday: "周一",
         auto_sync_month_day: 1,
         auto_sync_interval_seconds: 10,
+        auto_sync_max_retries: 3,
         leaderboard_enabled: true,
         leaderboard_progress_period: "month",
         leaderboard_schedules: [],
@@ -125,6 +126,30 @@ async function main() {
             })), total: matching.length, page, page_size: pageSize });
           }
           if (endpoint === "admin/settings") return clone(settings);
+          if (endpoint === "admin/sync-logs") {
+            if (window.logError) throw new Error("读取同步日志失败");
+            if (window.logEmpty) return { runs: [], selected_id: null, items: [] };
+            const clean = { failed: 0, success: 2, partial: 0, skipped: 0, recovered: 1, error: "" };
+            const run = {
+              id: 2, started_at: "2026-12-13T16:00:00Z", finished_at: "2026-12-13T16:09:00Z",
+              ...clean, failed: 1, partial: 1, max_retries: 3, interrupted: false,
+              sources: {
+                kinoko: { ...clean, partial: 1 },
+                sakura: { ...clean, success: 0, recovered: 0, failed: 1 },
+              },
+            };
+            const previous = { ...run, ...clean, id: 1, started_at: "2026-12-12T16:00:00Z",
+              finished_at: "2026-12-12T16:02:00Z", max_retries: 0, recovered: 0, sources: { kinoko: clean } };
+            const selected = Number(query.run_id || 2);
+            return clone({ runs: [run, previous], selected_id: selected,
+              running_since: window.logRunning ? "2026-12-14T16:00:00Z" : null,
+              items: selected === 2 ? [
+                { result: "partial", source: "kinoko", account: "可可子", server: "cn", player_id: "001234",
+                  detail: "hiroba HTTP 503", attempt: 1, attempted_at: run.started_at },
+                { result: "failed", source: "sakura", account: "33000001", server: "jp", player_id: "008765",
+                  detail: "sakura HTTP 429", attempt: 4, attempted_at: run.finished_at },
+              ] : [] });
+          }
           if (endpoint === "admin/groups") {
             if (window.groupsOffline) throw new Error("offline");
             if (window.groupsPartial) return { complete: false, multiple: true, items: [
@@ -232,7 +257,8 @@ async function main() {
               typeof plan.enabled === "boolean" &&
               ["previous", "current"].includes(plan.period_mode) &&
               ["day", "week", "month"].includes(plan.period) && Number.isInteger(plan.month_day))) return;
-        if (keys === "auto_sync_enabled,auto_sync_frequency,auto_sync_interval_seconds,auto_sync_month_day,auto_sync_time,auto_sync_weekday" &&
+        if (keys === "auto_sync_enabled,auto_sync_frequency,auto_sync_interval_seconds,auto_sync_max_retries,auto_sync_month_day,auto_sync_time,auto_sync_weekday" &&
+            Number.isInteger(data.auto_sync_max_retries) && data.auto_sync_max_retries >= 0 && data.auto_sync_max_retries <= 10 &&
             Number.isInteger(data.auto_sync_interval_seconds) && data.auto_sync_interval_seconds >= 1 && data.auto_sync_interval_seconds <= 300 &&
             typeof data.auto_sync_enabled === "boolean" && /^\d\d:\d\d$/.test(data.auto_sync_time) &&
             Number.isInteger(data.auto_sync_month_day) && data.auto_sync_weekday.startsWith("周")) return;
@@ -570,6 +596,33 @@ async function main() {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole("button", { name: "配置", exact: true }).click();
     assert.equal(await page.locator("#settings-panel #medal-animation-form").count(), 0);
+    const logs = page.locator("#sync-logs");
+    const logRun = logs.locator("#sync-run");
+    const refreshLogs = logs.getByRole("button", { name: "刷新日志" });
+    await logs.getByText("失败账号（1）", { exact: true }).waitFor();
+    assert.deepEqual(await logs.locator(".sync-counts strong").allTextContents(), ["1", "1", "2", "0"]);
+    const failure = await logs.locator("li").first().innerText();
+    for (const item of ["Sakura", "33000001", "008765", "sakura HTTP 429", "已重试 3 次", "2026/12/14 00:09"]) assert(failure.includes(item));
+    await logs.getByText("部分成功账号（1）", { exact: true }).click();
+    assert.match(await logs.innerText(), /可可子/);
+    assert.match(await logs.innerText(), /hiroba HTTP 503/);
+    assert(await logs.evaluate(node => node.scrollWidth <= node.clientWidth));
+    await logs.screenshot({ path: path.join(output, "sync-logs-mobile-dark.png") });
+    await logRun.selectOption("1");
+    assert.equal(await logs.locator("details").count(), 0);
+    assert.match(await logs.innerText(), /最多重试 0 次/);
+    await page.evaluate(() => { window.logError = true; });
+    await refreshLogs.click();
+    await logs.locator("#sync-log-notice.error").waitFor();
+    await page.evaluate(() => { window.logError = false; window.logEmpty = true; });
+    await refreshLogs.click();
+    assert.match(await logs.innerText(), /暂无自动同步日志/);
+    assert.equal(await logRun.isVisible(), false);
+    await page.evaluate(() => { window.logEmpty = false; window.logRunning = true; });
+    await refreshLogs.click();
+    assert.match(await logs.innerText(), /同步正在进行/);
+    assert.equal(await logRun.inputValue(), "2");
+    await page.evaluate(() => { window.logRunning = false; });
 
     const history = page.locator("#rating-history");
     await history.getByText("1 / 2", { exact: true }).waitFor();
@@ -608,6 +661,7 @@ async function main() {
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.evaluate(() => window.setTestTheme({ isDark: false }));
     await history.screenshot({ path: path.join(output, "rating-history-desktop.png") });
+    await logs.screenshot({ path: path.join(output, "sync-logs-desktop.png") });
     await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(() => window.setTestTheme({ isDark: true }));
 
@@ -635,6 +689,7 @@ async function main() {
     const frequency = page.getByLabel("自动同步频率");
     const time = page.getByLabel("自动同步时间（北京时间）");
     const interval = page.locator("#auto-sync-interval");
+    const retries = page.locator("#auto-sync-max-retries");
     const weekday = page.getByLabel("每周同步日");
     const monthDay = page.getByRole("spinbutton", { name: "每月同步日" });
     const saveSync = page.getByRole("button", { name: "保存同步设置" });
@@ -642,6 +697,14 @@ async function main() {
     assert.equal(await enabled.isChecked(), false);
     assert.equal(await time.inputValue(), "04:00");
     assert.equal(await interval.inputValue(), "10");
+    assert.equal(await retries.inputValue(), "3");
+    for (const invalid of ["-1", "11", "1.5"]) {
+      await retries.fill(invalid);
+      assert.equal(await retries.evaluate(input => input.checkValidity()), false);
+    }
+    await retries.fill("0");
+    await refreshLogs.click();
+    assert.equal(await retries.inputValue(), "0");
     await interval.fill("0");
     assert.equal(await interval.evaluate(input => input.checkValidity()), false);
     await interval.fill("15");
@@ -659,6 +722,7 @@ async function main() {
     assert.equal(await weekday.inputValue(), "周五");
     assert.equal(await time.inputValue(), "06:35");
     assert.equal(await interval.inputValue(), "15");
+    assert.equal(await retries.inputValue(), "0");
     assert.equal(await limit.inputValue(), "0");
     await frequency.selectOption("monthly");
     assert.equal(await weekday.isVisible(), false);
@@ -793,7 +857,7 @@ async function main() {
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     assert.equal(await planFrequency.inputValue(), "weekly");
     assert.deepEqual(errors, []);
-    console.log("PASS: account flows, profiles, Rating history, medals, animation cache settings, query limit, auto-sync and leaderboard settings, mobile and dark theme.");
+    console.log("PASS: account flows, profiles, Rating history, medals, animation cache settings, query limit, auto-sync logs and retries, leaderboard settings, mobile and dark theme.");
     console.log(`Screenshots: ${output}`);
   } finally { await browser?.close(); await new Promise((resolve) => server.close(resolve)); }
 }

@@ -19,7 +19,7 @@ from account_identity import BOT_OWNER_ID
 from api_client import KinokoAPIError, KinokoClient, retry_after_seconds
 from auto_sync import BEIJING, SyncSchedule
 from sakura_client import SakuraAPIError, SakuraClient
-from storage import load_charts
+from storage import ScoreDatabase, load_charts
 
 
 @pytest.mark.parametrize(
@@ -59,6 +59,11 @@ def test_schedule_next_run(frequency, after, expected):
         {"auto_sync_interval_seconds": 0},
         {"auto_sync_interval_seconds": 301},
         {"auto_sync_interval_seconds": "20"},
+        {"auto_sync_max_retries": -1},
+        {"auto_sync_max_retries": True},
+        {"auto_sync_max_retries": 11},
+        {"auto_sync_max_retries": "0"},
+        {"auto_sync_max_retries": 1.5},
     ],
 )
 def test_schedule_rejects_invalid_settings(config):
@@ -78,6 +83,8 @@ def test_configuration_defaults_match_scheduler():
     }
     assert defaults["auto_sync_enabled"] is False
     assert defaults["auto_sync_interval_seconds"] == 10
+    assert defaults["auto_sync_max_retries"] == 3
+    assert dict(schema["auto_sync_max_retries"]["slider"]) == {"min": 0, "max": 10, "step": 1}
     assert SyncSchedule.from_config(defaults) == SyncSchedule.from_config({})
     for weekday in schema["auto_sync_weekday"]["options"]:
         SyncSchedule.from_config(
@@ -89,11 +96,16 @@ def test_plugin_scheduled_sync_continues_after_failure_and_refreshes_both_source
     tmp_path, monkeypatch
 ):
     async def run():
-        config = {"chart_library_auto_install": False}
+        class Config(dict):
+            pass
+
+        config = Config(chart_library_auto_install=False, auto_sync_max_retries=1)
+        config.schema = {"auto_sync_enabled": {"hint": ""}}
         plugin = main.RTLinkPlugin(mock.Context(), config)
         try:
             await plugin.initialize()
             assert plugin.auto_sync is None
+            assert "暂无自动同步日志" in config.schema["auto_sync_enabled"]["hint"]
             config.update(auto_sync_enabled=True, auto_sync_time="invalid")
             await plugin.initialize()
             assert plugin.auto_sync is None
@@ -124,6 +136,7 @@ def test_plugin_scheduled_sync_continues_after_failure_and_refreshes_both_source
             async def sync(stop, logger, **kwargs):
                 calls.append(1)
                 assert kwargs["interval_seconds"] == 10
+                assert kwargs["max_retries"] == 1
                 await batch(stop, logger, **kwargs)
                 completed.set()
 
@@ -143,7 +156,15 @@ def test_plugin_scheduled_sync_continues_after_failure_and_refreshes_both_source
             await plugin.initialize()
             assert plugin.auto_sync._task is task
             await asyncio.wait_for(completed.wait(), timeout=10)
+            await asyncio.wait_for(plugin.auto_sync.close(), timeout=10)
             assert calls == [1]
+            hint = config.schema["auto_sync_enabled"]["hint"]
+            assert "成功 3，失败 1" in hint and "菌菌 1234" in hint
+            assert "broken" not in hint and "001234" not in hint and "synthetic-key" not in hint
+            assert "最近一轮" not in str(dict(config))
+            config.schema["auto_sync_enabled"]["hint"] = ""
+            await plugin._refresh_sync_hint()
+            assert config.schema["auto_sync_enabled"]["hint"] == hint
             assert kinoko.calls == broken.calls == sakura.calls == 2
             assert not plugin.db.get_scores("broken")
             assert plugin.db.get_scores("qq")
@@ -286,6 +307,9 @@ def test_throttle_before_next_owner_then_retry_at_tail_without_holding_locks(sch
         assert any("成功 2，部分成功 0，失败 0" in line for line in lines)
         status = (await AccountAdmin(router).account("qq"))["sources"][0]["auto_sync"]
         assert status["result"] == "success" and status["attempt"] == 2
+        logs = service.db.get_auto_sync_logs()
+        assert logs["runs"][0]["recovered"] == 1
+        assert logs["runs"][0]["failed"] == 0 and not logs["items"]
         assert len(service.db.get_rating_sync_history("qq", "001234", "cn")["items"]) == 1
 
     asyncio.run(run())
@@ -322,6 +346,15 @@ def test_permanent_and_partial_outcomes_preserve_history_and_redact_detail(sched
         assert len((await admin.rating_history({"owner_id": "qq"}))["items"]) == 1
         assert "tk_" not in str(messages) + str(inventory)
         assert "001234" not in str(messages)
+        logs = service.db.get_auto_sync_logs()
+        latest, previous = logs["runs"]
+        assert latest["failed"] == 1 and latest["partial"] == 0
+        assert logs["items"][0]["detail"] == "kinoko HTTP 401"
+        assert logs["items"][0]["attempted_at"] == after["auto_sync"]["attempted_at"]
+        details = service.db.get_auto_sync_logs(previous["id"])
+        assert previous["partial"] == 1 and previous["failed"] == 0
+        assert details["items"][0]["detail"] == "hiroba HTTP 429"
+        assert "tk_" not in str(logs) + str(details)
         service.db.reset_current_player("qq")
         assert (await admin.account("qq"))["sources"][0]["auto_sync"] is None
 
@@ -351,6 +384,9 @@ def test_retry_limit_backoff_and_rebinding_during_wait(scheduled, monkeypatch):
         assert delays == [30, 60, 120] and len(calls) == 8
         status = service.db.get_auto_sync_attempts(["qq"])["qq"]
         assert status["attempt"] == 4 and status["result"] == "failed"
+        latest = service.db.get_auto_sync_logs()
+        assert latest["runs"][0]["failed"] == 1
+        assert len(latest["items"]) == 1 and latest["items"][0]["attempt"] == 4
         assert service.db.get_score_syncs("qq") == []
 
         async def rebind(stop, seconds):
@@ -361,6 +397,8 @@ def test_retry_limit_backoff_and_rebinding_during_wait(scheduled, monkeypatch):
         monkeypatch.setattr(source_service, "_wait_for_stop", rebind)
         await router.sync_bound_scores(asyncio.Event(), logger)
         assert len(calls) == 10
+        latest = service.db.get_auto_sync_logs()
+        assert latest["runs"][0]["skipped"] == 1 and latest["items"] == []
         assert (await AccountAdmin(router).account("qq"))["sources"][0]["auto_sync"] is None
 
     asyncio.run(run())
@@ -403,6 +441,8 @@ def test_full_37_owner_rotation_and_interruptible_wait(scheduled, monkeypatch):
         stop.set()
         await asyncio.wait_for(task, timeout=1)
         assert events == ["0"]
+        latest = service.db.get_auto_sync_logs()["runs"][0]
+        assert latest["interrupted"] and latest["skipped"] == 36 and latest["success"] == 1
 
     asyncio.run(run())
 
@@ -446,5 +486,68 @@ def test_kinoko_cooldown_releases_same_owner_for_sakura(scheduled, monkeypatch):
         await asyncio.wait_for(router.sync_bound_scores(asyncio.Event(), logger), timeout=5)
         assert sakura_done.is_set() and sakura.db.get_scores("qq")
         assert not kinoko.db.get_scores("qq")
+        logs = kinoko.db.get_auto_sync_logs()
+        run = logs["runs"][0]
+        assert run["sources"]["sakura"]["success"] == run["sources"]["kinoko"]["failed"] == 1
+        assert run["interrupted"] and len(logs["items"]) == 1
+        assert logs["items"][0]["source"] == "kinoko"
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("retries", [0, 1, 10])
+def test_custom_retry_budget_is_additional_and_bounded(scheduled, monkeypatch, retries):
+    router, _, _, logger, _ = scheduled
+    service = router.services["kinoko"]
+    delays = []
+
+    async def fail(owner, *, attempt):
+        attempt.stage = ""
+        attempt.request_failed("kinoko", OSError("private address"))
+        return False, "secret"
+
+    async def wait(stop, seconds):
+        delays.append(seconds)
+        return False
+
+    monkeypatch.setattr(service, "force_update", fail)
+    monkeypatch.setattr(source_service, "_wait_for_stop", wait)
+    asyncio.run(router.sync_bound_scores(asyncio.Event(), logger, max_retries=retries))
+    assert delays == ([0, 30, 60, 120, 240] + [300] * 6)[:retries + 1]
+    log = service.db.get_auto_sync_logs()
+    assert log["runs"][0]["max_retries"] == retries
+    assert log["items"][0]["attempt"] == 1 + retries
+    assert "secret" not in str(log) and "private address" not in str(log)
+
+
+def test_source_error_is_visible_and_does_not_hide_other_results(scheduled, monkeypatch):
+    router, _, _, logger, messages = scheduled
+
+    async def fail():
+        raise OSError("secret")
+
+    monkeypatch.setattr(router.services["sakura"].store, "load", fail)
+    asyncio.run(router.sync_bound_scores(asyncio.Event(), logger))
+    logs = router.services["kinoko"].db.get_auto_sync_logs()
+    run = logs["runs"][0]
+    assert run["sources"]["sakura"]["error"] and run["success"] == 1
+    assert not run["failed"] and not logs["items"]
+    assert "secret" not in str(logs) + str(messages)
+
+
+def test_sync_logs_survive_restart_and_expire_after_30_batches(tmp_path):
+    path = tmp_path / "logs.db"
+    db = ScoreDatabase(path)
+    try:
+        for i in range(31):
+            db.save_auto_sync_run({"failed": i}, [{"player_id": str(i)}])
+    finally:
+        db.close()
+    db = ScoreDatabase(path)
+    try:
+        data = db.get_auto_sync_logs()
+        assert len(data["runs"]) == 30 and data["items"] == [{"player_id": "30"}]
+        assert db.get_auto_sync_logs(1)["selected_id"] is None
+        assert db.get_auto_sync_logs(2)["items"] == [{"player_id": "1"}]
+    finally:
+        db.close()

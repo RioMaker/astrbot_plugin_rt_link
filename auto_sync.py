@@ -14,7 +14,8 @@ else:
 BEIJING = timezone(timedelta(hours=8))
 WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 DEFAULT_INTERVAL = 10
-RETRY_DELAYS = (30, 60, 120)
+DEFAULT_MAX_RETRIES = 3
+MAX_RETRIES = 10
 AUTO_SYNC_DEFAULTS = {
     "auto_sync_enabled": False,
     "auto_sync_frequency": "daily",
@@ -22,6 +23,7 @@ AUTO_SYNC_DEFAULTS = {
     "auto_sync_weekday": "周一",
     "auto_sync_month_day": 1,
     "auto_sync_interval_seconds": DEFAULT_INTERVAL,
+    "auto_sync_max_retries": DEFAULT_MAX_RETRIES,
 }
 
 
@@ -70,6 +72,7 @@ class SyncSchedule:
     weekday: int = 0
     month_day: int = 1
     interval_seconds: int = DEFAULT_INTERVAL
+    max_retries: int = DEFAULT_MAX_RETRIES
 
     @classmethod
     def from_config(cls, config):
@@ -88,17 +91,21 @@ class SyncSchedule:
         interval = config["auto_sync_interval_seconds"]
         if type(interval) is not int or not 1 <= interval <= 300:
             raise ValueError("自动同步账号间隔须为 1 到 300 秒的整数。")
+        retries = config["auto_sync_max_retries"]
+        if type(retries) is not int or not 0 <= retries <= MAX_RETRIES:
+            raise ValueError(f"自动同步重试次数须为 0 到 {MAX_RETRIES} 的整数。")
+        weekday_index, month_day = 0, 1
         if frequency == "weekly":
             weekday = config["auto_sync_weekday"]
             if weekday not in WEEKDAYS:
                 raise ValueError("每周自动同步须选择周一至周日。")
-            return cls(frequency, at, weekday=WEEKDAYS.index(weekday), interval_seconds=interval)
-        if frequency == "monthly":
+            weekday_index = WEEKDAYS.index(weekday)
+        elif frequency == "monthly":
             day = config["auto_sync_month_day"]
             if type(day) is not int or not 1 <= day <= 31:
                 raise ValueError("每月自动同步日期须为 1 到 31 的整数。")
-            return cls(frequency, at, month_day=day, interval_seconds=interval)
-        return cls(frequency, at, interval_seconds=interval)
+            month_day = day
+        return cls(frequency, at, weekday_index, month_day, interval, retries)
 
     def rotation(self, scheduled_at):
         """Advance by one slot per scheduled period, including across restarts."""
@@ -128,10 +135,12 @@ class SyncSchedule:
 
 
 class AutoScoreSync:
-    def __init__(self, schedule, service, logger):
+    def __init__(self, schedule, service, logger, on_complete=None):
         self.schedule = schedule
         self.service = service
         self.logger = logger
+        self.on_complete = on_complete
+        self.started_at = None
         self._stop = asyncio.Event()
         self._task = None
 
@@ -162,16 +171,22 @@ class AutoScoreSync:
                     continue
                 return
 
+            self.started_at = datetime.now(BEIJING).isoformat(timespec="seconds")
             try:
                 await self.service.sync_bound_scores(
                     self._stop, self.logger,
                     interval_seconds=self.schedule.interval_seconds,
+                    max_retries=self.schedule.max_retries,
                     rotation=self.schedule.rotation(scheduled_at),
                 )
+                if self.on_complete:
+                    await self.on_complete()
             except Exception as error:  # noqa: BLE001 -- keep background scheduler alive
                 self.logger.warning(
                     f"rt_link：自动同步任务发生异常（{type(error).__name__}），等待下一次计划重试。"
                 )
+            finally:
+                self.started_at = None
             scheduled_at = self.schedule.next_run(
                 max(scheduled_at, datetime.now(BEIJING))
             )

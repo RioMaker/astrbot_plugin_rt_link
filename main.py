@@ -22,7 +22,7 @@ from astrbot.api.star import Context, Star, StarTools, register
 # 本地直接运行/测试 main.py 时（__package__ 为空），回退到同目录绝对导入。
 if __package__:
     from . import medal_art, query_gateway
-    from .account_admin import register_admin_api
+    from .account_admin import register_admin_api, sync_log_hint
     from .account_identity import BOT_NAME, BindingChat, query_owner, sender_nickname
     from .api_client import KinokoClient
     from .auto_sync import AutoScoreSync, SyncSchedule
@@ -58,7 +58,7 @@ if __package__:
 else:
     import medal_art
     import query_gateway
-    from account_admin import register_admin_api
+    from account_admin import register_admin_api, sync_log_hint
     from account_identity import BOT_NAME, BindingChat, query_owner, sender_nickname
     from api_client import KinokoClient
     from auto_sync import AutoScoreSync, SyncSchedule
@@ -95,7 +95,7 @@ else:
 PLUGIN_NAME = "rt_link"
 PLUGIN_AUTHOR = "Rio"
 PLUGIN_DESC = "太鼓达人成绩查询、AI v2 Rating 与菌菌 / Sakura 账号管理"
-PLUGIN_VERSION = "v0.23.19"
+PLUGIN_VERSION = "v0.23.20"
 
 DEFAULT_AI_QUERY_LIMIT = 2
 REGISTERED_QUERY_TOOL = "query_rtlink_registered"
@@ -275,7 +275,19 @@ class RTLinkPlugin(Star):
         except Exception as error:  # noqa: BLE001 -- 补发失败不能阻止插件启动
             logger.warning(f"rt_link：暂未补发绑定勋章（{type(error).__name__}）。")
         await self.leaderboards.apply_config(self.cfg)
+        await self._refresh_sync_hint()
         await self.apply_auto_sync_config()
+
+    async def _refresh_sync_hint(self):
+        # AstrBot's gear dialog reads this in-memory schema. Never write logs to config.
+        schema = getattr(self.cfg, "schema", None)
+        if not isinstance(schema, dict) or not isinstance(schema.get("auto_sync_enabled"), dict):
+            return
+        try:
+            logs = await asyncio.to_thread(self.db.get_auto_sync_logs)
+            schema["auto_sync_enabled"]["hint"] = sync_log_hint(logs)
+        except Exception as error:  # noqa: BLE001 -- display errors must not disable the scheduler
+            logger.warning(f"rt_link：同步日志摘要读取失败（{type(error).__name__}）。")
 
     async def apply_auto_sync_config(self):
         async with self._auto_sync_lock:
@@ -294,7 +306,7 @@ class RTLinkPlugin(Star):
                     # Another save may have arrived while the old batch finished.
                     continue
                 if schedule is not None:
-                    self.auto_sync = AutoScoreSync(schedule, self.service, logger)
+                    self.auto_sync = AutoScoreSync(schedule, self.service, logger, self._refresh_sync_hint)
                     self.auto_sync.start()
                 return
 

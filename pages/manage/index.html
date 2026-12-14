@@ -55,6 +55,7 @@
     <section id="settings-panel" aria-labelledby="tab-settings" hidden>
       <div class="settings-links" role="navigation" aria-label="配置快捷导航">
         <a href="#sync-settings-title">成绩同步</a>
+        <a href="#sync-logs-title">同步日志</a>
         <a href="#ai-settings-title">AI 查询</a>
         <a href="#leaderboard-settings-title">定时榜单</a>
         <a href="#rating-history-title">同步历史</a>
@@ -65,7 +66,7 @@
           <label class="sync-toggle">
             <input id="auto-sync-enabled" type="checkbox" role="switch" disabled aria-describedby="sync-settings-help">启用成绩自动同步
           </label>
-          <p id="sync-settings-help" class="muted">菌菌和 Sakura 各自按顺序同步，每轮轮换起点。限流时自动延长等待，临时失败的账号在首轮结束后最多重试 3 次。</p>
+          <p id="sync-settings-help" class="muted">菌菌和 Sakura 各自按顺序同步，每轮轮换起点。限流时延长等待，首轮结束后仅重试临时失败且未入库的账号。</p>
           <div class="sync-settings-fields">
             <label>自动同步频率
               <select id="auto-sync-frequency" disabled>
@@ -78,6 +79,10 @@
             <label>同来源账号间隔（秒）
               <input id="auto-sync-interval" type="number" min="1" max="300" step="1" required disabled aria-describedby="auto-sync-interval-help">
               <small id="auto-sync-interval-help">1–300 秒，建议 10 秒。手动查询不受影响。</small>
+            </label>
+            <label>最大重试次数
+              <input id="auto-sync-max-retries" type="number" min="0" max="10" step="1" required disabled aria-describedby="sync-retries-help">
+              <small id="sync-retries-help">0–10 次，默认 3 次。填 0 只执行首轮。</small>
             </label>
             <label id="sync-weekday-field" hidden>每周同步日
               <select id="auto-sync-weekday" disabled>
@@ -103,6 +108,22 @@
         </form>
         <p id="settings-help" class="settings-note muted">填 0 可停用 AI 查询。一次批量调用计 1 次。</p>
         <p id="settings-notice" class="settings-note muted" role="status" hidden></p>
+      </section>
+      <section class="panel" id="sync-logs" aria-labelledby="sync-logs-title">
+        <div class="section-title">
+          <h2 tabindex="-1" id="sync-logs-title">同步日志</h2>
+          <button type="button" class="secondary" id="refresh-sync-logs">刷新日志</button>
+        </div>
+        <div class="sync-log-body">
+          <div class="sync-log-tools">
+            <label id="sync-run-field" hidden>同步轮次（北京时间）
+              <select id="sync-run"></select>
+            </label>
+            <p class="muted">保留最近 30 轮自动同步。不同来源分开计数，每个账号只统计最后一次尝试。</p>
+          </div>
+          <p id="sync-log-notice" class="muted settings-status" role="status" hidden></p>
+          <div id="sync-log-report"></div>
+        </div>
       </section>
       <section class="panel" aria-labelledby="leaderboard-settings-title">
         <div class="section-title">

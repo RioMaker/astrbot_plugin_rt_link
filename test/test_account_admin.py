@@ -547,6 +547,7 @@ def test_dashboard_auth_no_store_and_unload(system):
             "/rt_link/admin/medals/animation",
             "/rt_link/admin/rating-history",
             "/rt_link/admin/rating-history/users",
+            "/rt_link/admin/sync-logs",
         ]
         users = routes[0][1]
         assert (await users())[2] == {"Cache-Control": "no-store"}
@@ -731,6 +732,35 @@ def test_dashboard_query_limit_reads_saves_and_applies_current_config(system):
     asyncio.run(run())
 
 
+def test_dashboard_sync_logs_are_admin_only_and_select_one_run(system):
+    async def run():
+        router, _, _, _ = system
+        api, web, routes = make_web_api(router)
+        api.plugin.db = router.services["kinoko"].db
+        read = next(handler for path, handler, *_ in routes if path.endswith("/sync-logs"))
+        assert (await read())[0] == {
+            "runs": [], "selected_id": None, "items": [], "running_since": None,
+        }
+        api.plugin.db.save_auto_sync_run({"failed": 1}, [{"owner_id": BOT_OWNER_ID}])
+        api.plugin.db.save_auto_sync_run({"failed": 0}, [])
+        api.plugin.auto_sync = SimpleNamespace(started_at="2026-12-14T04:00:00+08:00")
+        data, code, headers = await read()
+        assert code == 200 and headers == {"Cache-Control": "no-store"}
+        assert data["running_since"] and data["selected_id"] == 2 and not data["items"]
+        web.request.query = {"run_id": "1"}
+        assert (await read())[0]["items"][0]["account"] == "可可子"
+        for query in ({"run_id": "-1"}, {"run_id": "0"}, {"run_id": "1.2"},
+                      {"run_id": "1" * 25}, {"owner_id": "qq"}):
+            web.request.query = query
+            assert (await read())[1] == 400
+        web.request.query = {"run_id": "3"}
+        assert (await read())[1] == 404
+        web.request.username = "api_key:scoped"
+        assert (await read())[1] == 403
+
+    asyncio.run(run())
+
+
 def test_dashboard_auto_sync_saves_and_replaces_running_schedule(system):
     async def run():
         router, _, _, _ = system
@@ -745,6 +775,7 @@ def test_dashboard_auto_sync_saves_and_replaces_running_schedule(system):
             "auto_sync_weekday": "周五",
             "auto_sync_time": "03:42",
             "auto_sync_interval_seconds": 15,
+            "auto_sync_max_retries": 0,
         }
 
         async def post(data):
@@ -758,6 +789,9 @@ def test_dashboard_auto_sync_saves_and_replaces_running_schedule(system):
             {"auto_sync_month_day": 32},
             {"auto_sync_interval_seconds": 0},
             {"auto_sync_interval_seconds": 301},
+            {"auto_sync_max_retries": True},
+            {"auto_sync_max_retries": -1},
+            {"auto_sync_max_retries": 11},
             {"sync_ttl": 30},
         ):
             assert (await post(weekly | invalid))[1] == 400
@@ -768,16 +802,20 @@ def test_dashboard_auto_sync_saves_and_replaces_running_schedule(system):
             first = star.auto_sync
             assert first.schedule.weekday == 4
             assert first.schedule.interval_seconds == 15
+            assert first.schedule.max_retries == 0
             assert first.schedule.at.isoformat(timespec="minutes") == "03:42"
             assert config.saved == {"ai_query_limit_per_message": 4, **weekly}
             assert (await post(weekly))[1] == 200 and star.auto_sync is first
-            legacy = {k: v for k, v in weekly.items() if k != "auto_sync_interval_seconds"}
+            legacy = {k: v for k, v in weekly.items() if k != "auto_sync_max_retries"}
             assert (await post(legacy))[1] == 200 and star.auto_sync is first
-            assert config["auto_sync_interval_seconds"] == 15
+            legacy.pop("auto_sync_interval_seconds")
+            assert (await post(legacy))[1] == 200 and star.auto_sync is first
+            assert config["auto_sync_interval_seconds"] == 15 and config["auto_sync_max_retries"] == 0
 
             monthly = weekly | {
                 "auto_sync_frequency": "monthly",
                 "auto_sync_month_day": 31,
+                "auto_sync_max_retries": 10,
             }
             config.fail = True
             assert (await post(monthly))[1] == 500
@@ -788,6 +826,7 @@ def test_dashboard_auto_sync_saves_and_replaces_running_schedule(system):
             assert first._task.done()
             second = star.auto_sync
             assert second.schedule.month_day == 31
+            assert second.schedule.max_retries == 10
 
             disabled = monthly | {"auto_sync_enabled": False}
             assert (await post(disabled))[:2] == (disabled, 200)
@@ -1009,7 +1048,7 @@ def test_plugin_wires_persistent_stores_and_routes_and_cleans_up(tmp_path, monke
         assert star.admin_api is not None
         await star.service.known_store.save({"user": {"kinoko": {"player_id": "123"}}})
         assert "known_accounts" in star._kv
-        assert len(context.registered_web_apis) == 16
+        assert len(context.registered_web_apis) == 17
         await star.terminate()
         assert not context.registered_web_apis
 

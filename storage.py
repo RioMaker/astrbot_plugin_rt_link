@@ -288,6 +288,12 @@ CREATE TABLE IF NOT EXISTS auto_sync_attempts (
     detail TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS auto_sync_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    summary_json TEXT NOT NULL,
+    issues_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
     value_json TEXT,
@@ -922,6 +928,35 @@ class ScoreDatabase:
         return [{'captured_at':row['captured_at'], 'payload':json.loads(zlib.decompress(row['payload_zlib']))} for row in reversed(rows)]
 
     # -- 同步状态 ----------------------------------------------------------
+    def save_auto_sync_run(self, summary, issues):
+        """Keep the last 30 batches, independently of each account's latest attempt."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO auto_sync_runs (summary_json, issues_json) VALUES (?, ?)",
+                (json.dumps(summary, ensure_ascii=False), json.dumps(issues, ensure_ascii=False)),
+            )
+            self._conn.execute(
+                """DELETE FROM auto_sync_runs WHERE id NOT IN
+                   (SELECT id FROM auto_sync_runs ORDER BY id DESC LIMIT 30)"""
+            )
+
+    def get_auto_sync_logs(self, run_id=None):
+        """Read the run selector and just one batch's account details in the same lock."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, summary_json FROM auto_sync_runs ORDER BY id DESC"
+            ).fetchall()
+            if run_id is None and rows:
+                run_id = rows[0]["id"]
+            selected = self._conn.execute(
+                "SELECT issues_json FROM auto_sync_runs WHERE id=?", (run_id,)
+            ).fetchone()
+        return {
+            "runs": [dict(json.loads(row["summary_json"]), id=row["id"]) for row in rows],
+            "selected_id": run_id if selected else None,
+            "items": json.loads(selected["issues_json"]) if selected else [],
+        }
+
     def record_auto_sync(self, owner, player, server, provider, attempt, result, detail):
         """Keep only the latest scheduled attempt. Never overwrite the last good RT on failure."""
         timestamp = now_iso()
@@ -934,6 +969,7 @@ class ScoreDatabase:
             )
             if result == "failed":
                 self._write_sync_state(owner, provider, False, timestamp)
+        return timestamp
 
     def get_auto_sync_attempts(self, owners):
         if not owners:

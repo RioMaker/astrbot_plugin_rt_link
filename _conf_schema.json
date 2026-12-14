@@ -26,7 +26,7 @@
   "auto_sync_enabled": {
     "description": "启用成绩自动同步",
     "type": "bool",
-    "hint": "按计划同步已绑定的菌菌和 Sakura 账号，包括可可子。查看每次变化和曲线，请打开 WebUI 侧栏「RTLink → 配置 → RTLink 同步历史」。",
+    "hint": "按计划同步已绑定的菌菌和 Sakura 账号，包括可可子。查看失败账号和原因，请打开「RTLink → 配置 → 同步日志」。查看个人曲线，请打开「RTLink → 配置 → RTLink 同步历史」。",
     "obvious_hint": true,
     "default": false
   },
@@ -48,6 +48,13 @@
     "type": "int",
     "hint": "同一来源处理完一个账号后再等待 1–300 秒。建议从 10 秒开始。限流时会延长等待，手动查询不受此设置影响。",
     "default": 10
+  },
+  "auto_sync_max_retries": {
+    "description": "自动同步最大重试次数",
+    "type": "int",
+    "slider": {"min": 0, "max": 10, "step": 1},
+    "hint": "填写 0–10，默认 3 次。仅在临时失败且未入库时重试，不含首次请求。填 0 仍会执行首轮。",
+    "default": 3
   },
   "auto_sync_weekday": {
     "description": "每周同步日",

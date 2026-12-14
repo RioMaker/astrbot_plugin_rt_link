@@ -35,6 +35,7 @@ const syncEnabled = $("auto-sync-enabled");
 const syncFrequency = $("auto-sync-frequency");
 const syncTime = $("auto-sync-time");
 const syncInterval = $("auto-sync-interval");
+const syncMaxRetries = $("auto-sync-max-retries");
 const syncWeekday = $("auto-sync-weekday");
 const syncMonthDay = $("auto-sync-month-day");
 const saveSyncSettings = $("save-sync-settings");
@@ -928,6 +929,75 @@ function readLeaderboardPlans() {
   });
 }
 
+function renderSyncReport(run, items) {
+  const report = $("sync-log-report");
+  const counts = el("div", "sync-counts");
+  for (const [key, label] of Object.entries({ failed: "失败", partial: "部分成功", success: "成功", skipped: "未执行" })) {
+    const count = el("div", run[key] ? key : "");
+    count.append(el("small", "", label), el("strong", "", run[key]));
+    counts.append(count);
+  }
+  report.append(counts);
+  const info = el("div", "muted");
+  info.append(el("p", "", `${date(run.finished_at)} 结束 · 最多重试 ${run.max_retries} 次 · 重试后成功 ${run.recovered} 个`));
+  if (run.interrupted) info.append(el("p", "sync-log-problem", "本轮提前中断，部分账号可能尚未完成重试。"));
+  for (const [source, stats] of Object.entries(run.sources)) {
+    const text = `${names[source]} · 成功 ${stats.success}，失败 ${stats.failed}，部分成功 ${stats.partial}，未执行 ${stats.skipped}`;
+    info.append(el("p", stats.error ? "sync-log-problem" : "", stats.error ? `${names[source]} · ${stats.error}` : text));
+  }
+  report.append(info);
+  for (const [result, label] of [["failed", "失败账号"], ["partial", "部分成功账号"]]) {
+    const rows = items.filter(item => item.result === result);
+    if (!rows.length) continue;
+    const group = el("details");
+    group.open = result === "failed" || !run.failed;
+    const list = el("ul");
+    for (const item of rows) {
+      const row = el("li");
+      const identity = el("div");
+      identity.append(chip(names[item.source], item.source), item.account,
+        el("small", "", `玩家 ID ${item.player_id || "未知"} · ${item.server || "未知服"}`));
+      const reason = el("div", "", item.detail || "未返回原因");
+      reason.append(el("small", "", `${date(item.attempted_at)} · 已重试 ${item.attempt - 1} 次`));
+      row.append(identity, reason);
+      list.append(row);
+    }
+    group.append(el("summary", "", `${label}（${rows.length}）`), list);
+    report.append(group);
+  }
+}
+
+let logVersion = 0;
+async function loadSyncLogs(id) {
+  const version = ++logVersion;
+  const picker = $("sync-run"), refresh = $("refresh-sync-logs");
+  picker.disabled = refresh.disabled = true;
+  $("sync-log-report").replaceChildren();
+  notice("正在读取同步日志…", false, "sync-log-notice");
+  try {
+    const data = await api("sync-logs", id ? { run_id: id } : {});
+    if (version !== logVersion) return;
+    const run = data.runs.find(item => item.id === data.selected_id);
+    $("sync-run-field").hidden = !run;
+    picker.replaceChildren(...data.runs.map(item => {
+      const status = item.interrupted || Object.values(item.sources).some(source => source.error) ? " · 未完成" : "";
+      return new Option(`${date(item.started_at)} · 失败 ${item.failed} · 部分成功 ${item.partial}${status}`, item.id);
+    }));
+    const current = data.running_since ? `${date(data.running_since)} 开始的同步正在进行，结束后请刷新日志。` : "";
+    notice(current || (run ? "" : "暂无自动同步日志。首次定时同步结束后会显示在这里。"), false, "sync-log-notice");
+    if (run) {
+      picker.value = run.id;
+      renderSyncReport(run, data.items);
+    }
+  } catch (error) {
+    if (version === logVersion) notice(error.message || "日志读取失败，请刷新日志。", true, "sync-log-notice");
+  } finally {
+    if (version === logVersion) picker.disabled = refresh.disabled = false;
+  }
+}
+$("sync-run").onchange = event => loadSyncLogs(event.target.value);
+$("refresh-sync-logs").onclick = () => loadSyncLogs();
+
 function updateSettingsControls() {
   const disabled = state.settingsBusy || !state.settingsReady;
   const weekly = syncFrequency.value === "weekly";
@@ -936,7 +1006,7 @@ function updateSettingsControls() {
   $("sync-month-day-field").hidden = !monthly;
   syncWeekday.disabled = disabled || !weekly;
   syncMonthDay.disabled = disabled || !monthly;
-  for (const field of [settingsLimit, saveSettings, syncEnabled, syncFrequency, syncTime, syncInterval, saveSyncSettings, leaderboardEnabled, progressPeriod, saveLeaderboardSettings, addLeaderboardPlan]) {
+  for (const field of [settingsLimit, saveSettings, syncEnabled, syncFrequency, syncTime, syncInterval, syncMaxRetries, saveSyncSettings, leaderboardEnabled, progressPeriod, saveLeaderboardSettings, addLeaderboardPlan]) {
     field.disabled = disabled;
   }
   $("leaderboard-empty").hidden = !state.settingsReady || leaderboardPlans.childElementCount > 0;
@@ -982,6 +1052,7 @@ async function syncSettings(section) {
       auto_sync_frequency: syncFrequency.value,
       auto_sync_time: syncTime.value,
       auto_sync_interval_seconds: syncInterval.valueAsNumber,
+      auto_sync_max_retries: syncMaxRetries.valueAsNumber,
       auto_sync_weekday: syncWeekday.value || "周一",
       auto_sync_month_day: Number.isInteger(monthDay) && monthDay >= 1 && monthDay <= 31 ? monthDay : 1,
     },
@@ -1004,6 +1075,7 @@ async function syncSettings(section) {
       syncFrequency.value = result.auto_sync_frequency;
       syncTime.value = result.auto_sync_time;
       syncInterval.value = result.auto_sync_interval_seconds ?? 10;
+      syncMaxRetries.value = result.auto_sync_max_retries ?? 3;
       syncWeekday.value = result.auto_sync_weekday;
       syncMonthDay.value = result.auto_sync_month_day;
     }
@@ -1045,7 +1117,10 @@ async function tab(name, historyOwner, force = false) {
     users: loadUsers, bot: loadBot, medals: loadMedals,
     settings: () => (force || !state.settingsReady ? syncSettings() : Promise.resolve()),
   }[name];
-  if (name === "settings") ratingHistory.open(historyOwner);
+  if (name === "settings") {
+    ratingHistory.open(historyOwner);
+    void loadSyncLogs();
+  }
   await load();
 }
 $("tab-users").onclick = () => run(() => tab("users"));

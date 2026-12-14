@@ -10,7 +10,7 @@ from functools import wraps
 
 if __package__:
     from .account_identity import BOT_NAME, BOT_OWNER_ID, QQFriendNicknames
-    from .auto_sync import AUTO_SYNC_DEFAULTS, WEEKDAYS, SyncSchedule
+    from .auto_sync import AUTO_SYNC_DEFAULTS, BEIJING, WEEKDAYS, SyncSchedule
     from .leaderboards import (
         LEADERBOARD_ENABLED_DEFAULT,
         LEADERBOARD_PLAN_DEFAULTS,
@@ -26,7 +26,7 @@ if __package__:
     from .source_service import SOURCE_NAMES
 else:
     from account_identity import BOT_NAME, BOT_OWNER_ID, QQFriendNicknames
-    from auto_sync import AUTO_SYNC_DEFAULTS, WEEKDAYS, SyncSchedule
+    from auto_sync import AUTO_SYNC_DEFAULTS, BEIJING, WEEKDAYS, SyncSchedule
     from leaderboards import (
         LEADERBOARD_ENABLED_DEFAULT,
         LEADERBOARD_PLAN_DEFAULTS,
@@ -495,6 +495,39 @@ class AccountAdmin:
         return {"message": message, "account": await self.account(owner)}
 
 
+def sync_log_hint(logs):
+    """The host exposes schema metadata separately from our administrator-only API."""
+    link = "在「RTLink → 配置 → 同步日志」查看完整账号和原因，在「RTLink 同步历史」查看个人曲线。"
+    if not logs["runs"]:
+        return f"按计划同步菌菌和 Sakura 账号，包括可可子。暂无自动同步日志。{link}"
+    latest = logs["runs"][0]
+    started = datetime.fromisoformat(latest["started_at"]).astimezone(BEIJING)
+    text = (
+        f"最近一轮（北京时间 {started:%Y-%m-%d %H:%M}）"
+        f"成功 {latest['success']}，失败 {latest['failed']}，"
+        f"部分成功 {latest['partial']}，未执行 {latest['skipped']}。"
+    )
+    if latest["interrupted"]:
+        text += "本轮提前中断。"
+    for source, stats in latest["sources"].items():
+        if stats["error"]:
+            text += f"{SOURCE_NAMES[source]} 未完整执行。"
+    failed = [item for item in logs["items"] if item["result"] == "failed"]
+    if failed:
+        by_source = {}
+        for item in failed[:30]:
+            player = item["player_id"]
+            suffix = player[-4:] if re.fullmatch(r"[0-9]{5,}", player) else "****"
+            label = BOT_NAME if item["owner_id"] == BOT_OWNER_ID else suffix
+            by_source.setdefault(item["source"], []).append(label)
+        text += "失败玩家 ID 尾号按来源列出。"
+        for source, labels in by_source.items():
+            text += f"{SOURCE_NAMES[source]} {'、'.join(labels)}。"
+        if len(failed) > 30:
+            text += "此处只列前 30 个账号。"
+    return text + link
+
+
 class AdminAPI:
     def __init__(self, plugin, web):
         self.plugin, self.web = plugin, web
@@ -521,6 +554,7 @@ class AdminAPI:
             ("medals/animation", self.medal_animation, "GET"),
             ("rating-history", self.rating_history, "GET"),
             ("rating-history/users", self.rating_history_users, "GET"),
+            ("sync-logs", self.sync_logs, "GET"),
         ):
             section = endpoint.partition("/")[0]
             wrapped = self.guard(
@@ -534,12 +568,14 @@ class AdminAPI:
                     "medals/animation": {"number"},
                     "rating-history": {"owner_id", "source", "player_id", "server", "before"},
                     "rating-history/users": {"q", "page"},
+                    "sync-logs": {"run_id"},
                 }.get(endpoint, ()),
             )
             title = {
                 "queries": "RTLink 查询管理",
                 "medals": "RTLink 勋章管理",
                 "rating-history": "RTLink 同步历史",
+                "sync-logs": "RTLink 自动同步日志",
             }.get(section, "RTLink 账号管理")
             self.plugin.context.register_web_api(
                 f"/rt_link/admin/{endpoint}", wrapped, [method], title
@@ -613,6 +649,20 @@ class AdminAPI:
 
     async def rating_history_users(self):
         return await self.accounts.users(self.web.request.query, details=False)
+
+    async def sync_logs(self):
+        raw_id = self.web.request.query.get("run_id")
+        if raw_id is not None and not re.fullmatch(r"[1-9][0-9]{0,17}", str(raw_id)):
+            raise AdminError("同步轮次无效。")
+        data = await asyncio.to_thread(
+            self.plugin.db.get_auto_sync_logs, int(raw_id) if raw_id is not None else None
+        )
+        if raw_id is not None and data["selected_id"] is None:
+            raise AdminError("该轮日志已过期，请刷新日志。", 404)
+        data["running_since"] = self.plugin.auto_sync.started_at if self.plugin.auto_sync else None
+        for item in data["items"]:
+            item["account"] = BOT_NAME if item["owner_id"] == BOT_OWNER_ID else item["owner_id"]
+        return data
 
     async def action(self):
         result = await self.accounts.perform(await self._json_body())
@@ -741,10 +791,11 @@ class AdminAPI:
     async def save_settings(self):
         data = await self._json_body(max_size=64 * 1024)
         key = "ai_query_limit_per_message"
-        # A page kept open during an upgrade still posts the original five fields.
+        # Pages open during an upgrade may omit newer fields. Preserve their saved values.
         update_schedule = data.keys() in (
             AUTO_SYNC_DEFAULTS.keys(),
-            AUTO_SYNC_DEFAULTS.keys() - {"auto_sync_interval_seconds"},
+            AUTO_SYNC_DEFAULTS.keys() - {"auto_sync_max_retries"},
+            AUTO_SYNC_DEFAULTS.keys() - {"auto_sync_max_retries", "auto_sync_interval_seconds"},
         )
         update_leaderboard = data.keys() in (
             {"leaderboard_enabled"},
