@@ -8,8 +8,10 @@ from datetime import datetime, time, timedelta, timezone
 
 if __package__:
     from .api_client import KinokoAPIError
+    from .sakura_client import SakuraMaintenanceError
 else:
     from api_client import KinokoAPIError
+    from sakura_client import SakuraMaintenanceError
 
 BEIJING = timezone(timedelta(hours=8))
 WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -34,12 +36,16 @@ class SyncAttempt:
     issues: dict[str, str] = field(default_factory=dict)
     retryable: bool = False
     cooldown: int = 0
+    maintenance: bool = False
     stage: str = "读取绑定失败"
 
     def request_failed(self, feed, error):
         reason = "响应格式或账号校验失败"
         if isinstance(error, KinokoAPIError):
-            if error.status is not None:
+            if isinstance(error, SakuraMaintenanceError):
+                self.maintenance = True
+                reason = "HTTP 503，上游维护中"
+            elif error.status is not None:
                 reason = f"HTTP {error.status}"
             elif error.temporary:
                 reason = "网络超时或中断"
@@ -147,6 +153,11 @@ class SyncProgress:
     total: int = 0
     processed: int = 0
     retries: int = 0
+    sakura_retry_at: str | None = None
+
+    def pause_sakura(self, seconds):
+        next_try = datetime.now(BEIJING) + timedelta(seconds=seconds)
+        self.sakura_retry_at = next_try.isoformat(timespec="seconds")
 
 
 class ScoreSyncRunner:

@@ -4,9 +4,10 @@ import asyncio
 import hashlib
 import json
 import shutil
+import sqlite3
 import warnings
 import zipfile
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 
 import pytest
 from aiohttp import web
@@ -14,6 +15,7 @@ from test_chart_library import build_fixture
 
 from chart_library import ChartLibrary
 from chart_library_installer import ChartLibraryInstaller, InstallError
+from registered_queries import QueryExecutor, QueryRegistry
 from service import MemoryBindingsStore, ScoreService
 
 
@@ -125,6 +127,43 @@ def test_explicit_mirror_overrides_bundled_source(tmp_path, release):
             assert await installer.ensure()
             assert len(calls) == 1
             await installer.close()
+
+    asyncio.run(run())
+
+
+def test_debug_query_upgrades_unindexed_generation_and_preserves_it(tmp_path, release):
+    installed = tmp_path / "installed"
+    shutil.copytree(release[0], installed)
+    previous = installed / "versions" / release[3]["buildId"]
+    old = previous.rename(previous.with_name("old"))
+    manifest = json.loads((old / "manifest.json").read_bytes())
+    manifest.pop("configurationIndexVersion")
+    manifest["buildId"] = "old"
+    (old / "manifest.json").write_text(json.dumps(manifest))
+    (installed / "current.json").write_text(json.dumps({"buildId": "old"}))
+    release[2].write_text(json.dumps(dict(release[3], archiveFile=release[1].name)))
+
+    async def run():
+        installer = make_installer(tmp_path, release, enabled=False)
+        installer.start()
+        registry = QueryRegistry(tmp_path / "registry.db")
+        executor = QueryExecutor(registry, installer.library, installer)
+        body = {"id": "near_difficulty", "args": {"song_name": "Sample", "level": "鬼"}}
+        result = (await executor.run(body))["results"][0]
+        assert result["status"] == "index_required" and "library retry" in result["message"]
+        assert installer.library.status()["buildId"] == "old"
+        await installer.close()
+
+        installer = make_installer(tmp_path, release)
+        executor = QueryExecutor(registry, installer.library, installer)
+        assert (await executor.run(body))["results"][0]["status"] == "index_required"
+        assert installer._task is None  # Debugging alone never starts a download.
+        installer.start()
+        result = (await executor.run(body))["results"][0]
+        assert result["status"] == "ok", result
+        assert result["buildId"] == release[3]["buildId"]
+        assert (old / "analysis.sqlite3").exists()
+        await installer.close()
 
     asyncio.run(run())
 
@@ -259,7 +298,7 @@ def test_same_generation_damage_is_backed_up_and_repaired(tmp_path, release):
 
 
 @pytest.mark.parametrize(
-    "mutation", ["traversal", "duplicate", "symlink", "charts", "db"]
+    "mutation", ["traversal", "duplicate", "symlink", "charts", "db", "index", "routes"]
 )
 def test_archive_and_manifest_validation(tmp_path, release, mutation):
     installer = make_installer(tmp_path, release)
@@ -286,6 +325,20 @@ def test_archive_and_manifest_validation(tmp_path, release, mutation):
         generation = release[0] / "versions" / release[3]["buildId"]
         if mutation == "charts":
             installer.spec["chartsSha256"] = "wrong-catalog"
+        elif mutation in ("index", "routes"):
+            path = generation / "manifest.json"
+            manifest = json.loads(path.read_bytes())
+            if mutation == "index":
+                del manifest["configurationIndexVersion"]
+            else:
+                database = generation / "analysis.sqlite3"
+                with closing(sqlite3.connect(database)) as db, db:
+                    db.execute("DELETE FROM configuration_routes")
+                manifest["files"][database.name] = {
+                    "bytes": database.stat().st_size,
+                    "sha256": hashlib.sha256(database.read_bytes()).hexdigest(),
+                }
+            path.write_text(json.dumps(manifest))
         else:
             (generation / "analysis.sqlite3").write_bytes(b"bad")
         with pytest.raises(InstallError):

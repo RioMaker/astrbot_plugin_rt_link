@@ -384,8 +384,9 @@ class QueryRegistry:
 
 
 class QueryExecutor:
-    def __init__(self, registry, library):
+    def __init__(self, registry, library, installer=None):
         self.registry, self.library = registry, library
+        self.installer = installer
         self._slots = asyncio.Semaphore(2)
 
     async def run(self, body, *, group=False):
@@ -413,9 +414,16 @@ class QueryExecutor:
                 if state == "deleted":
                     raise QueryError("请先恢复已删除的定义。", 409)
             plan = _plan(definition["steps"], body["args"])
+            if self.installer:
+                await self.installer.wait_pending()
             results = await asyncio.to_thread(
                 gateway.run_configuration_actions, self.library, plan
             )
+            installation = self.installer.status() if self.installer else None
+            if installation and installation["status"] != "ready":
+                for result in results:
+                    if result["status"] in {"index_required", "unavailable"}:
+                        result["message"] = installation["message"]
         return {
             "id": definition["id"],
             "name": definition["name"],

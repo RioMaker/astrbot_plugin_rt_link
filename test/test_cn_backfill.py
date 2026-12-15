@@ -11,7 +11,9 @@ from pathlib import Path
 import rating
 from chart_library import ChartLibrary
 from chart_library_installer import ChartLibraryInstaller
+from configuration_index import INDEX_VERSION
 from profile_data import load_configuration_catalog
+from registered_queries import EXAMPLES, QueryExecutor, QueryRegistry
 from scripts.build_song_names import apply_reviewed_cn_updates
 from scripts.tja_timeline import parse_timelines
 from storage import load_charts
@@ -133,6 +135,17 @@ def test_actual_bundled_library_installs_and_resolves_every_added_chart(tmp_path
         installer.start()
         await installer._task
         assert library.status()["available"], installer.status()
+        assert library.status()["configurationIndexVersion"] == INDEX_VERSION
+        registry = QueryRegistry(tmp_path / "queries.sqlite3")
+        executor = QueryExecutor(registry, library, installer)
+        for action, args in EXAMPLES.items():
+            response = await executor.run({"id": action, "args": args})
+            result, = response["results"]
+            assert result["status"] == "ok" and result["items"], result
+            assert result["buildId"] == installer.spec["buildId"]
+            if action == "near_difficulty":
+                assert result["reference"]["title"] == "天竺2000"
+                assert result["method"] == "route_profile_distance"
         for row in REVIEW["charts"]:
             if row["status"] != "verified":
                 continue

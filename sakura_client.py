@@ -17,6 +17,28 @@ class SakuraAPIError(KinokoAPIError):
     """使用固定错误文案，不回显远端响应或凭据。"""
 
 
+class SakuraMaintenanceError(SakuraAPIError):
+    """The upstream is under maintenance for all accounts."""
+
+    def __init__(self, retry_after=None):
+        seconds = retry_after or 900
+        wait = f"{seconds // 60} 分钟" if seconds % 60 == 0 else f"{seconds} 秒"
+        super().__init__(
+            f"Sakura 上游维护中（HTTP 503），请至少等待 {wait} 后再试，无需重新绑定。",
+            status=503,
+            retry_after=seconds,
+        )
+
+
+def _is_maintenance(error):
+    # Only the exact public error code is actionable. Never echo the response.
+    try:
+        payload = json.loads(error.read(4096))
+    except (ValueError, RecursionError, HTTPException, OSError):
+        return False
+    return isinstance(payload, dict) and payload.get("code") == "TAIKO_MAINTENANCE"
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -80,10 +102,21 @@ class SakuraClient:
             normalize_sakura(payload)
             return payload
         except urllib.error.HTTPError as error:
-            messages = {400: "请求格式不合法", 401: "token 无效、已轮换或已撤销", 404: "绑定或本地成绩不存在", 429: "请求过于频繁，请稍后重试", 502: "上游成绩拉取失败"}
+            retry_after = retry_after_seconds(error.headers)
+            with error:
+                if error.code == 503 and _is_maintenance(error):
+                    raise SakuraMaintenanceError(retry_after) from None
+            messages = {
+                400: "请求格式不合法",
+                401: "token 无效、已轮换或已撤销",
+                404: "绑定或本地成绩不存在",
+                429: "请求过于频繁，请稍后重试",
+                502: "上游成绩拉取失败",
+                503: "服务暂时不可用，请稍后重试",
+            }
             raise SakuraAPIError(
                 f"Sakura HTTP {error.code}：{messages.get(error.code, '请求失败')}",
-                status=error.code, retry_after=retry_after_seconds(error.headers),
+                status=error.code, retry_after=retry_after,
             ) from None
         except (HTTPException, OSError):
             raise SakuraAPIError("Sakura 网络请求失败或超时，请稍后重试。", temporary=True) from None

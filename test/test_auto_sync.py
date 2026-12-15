@@ -14,11 +14,11 @@ from test_command_dispatch import main, mock
 from test_sources import Client, payload, setup_services
 
 import source_service
-from account_admin import AccountAdmin
+from account_admin import AccountAdmin, AdminError
 from account_identity import BOT_OWNER_ID
 from api_client import KinokoAPIError, KinokoClient, retry_after_seconds
-from auto_sync import BEIJING, SyncSchedule
-from sakura_client import SakuraAPIError, SakuraClient
+from auto_sync import BEIJING, SyncProgress, SyncSchedule
+from sakura_client import SakuraAPIError, SakuraClient, SakuraMaintenanceError
 from storage import ScoreDatabase, load_charts
 
 
@@ -337,6 +337,169 @@ def scheduled(tmp_path):
     finally:
         for service in router.services.values():
             service.db.close()
+
+
+@pytest.mark.parametrize(
+    ("body", "code", "maintenance"),
+    [
+        (b'{"code":"TAIKO_MAINTENANCE","message":"private"}', 503, True),
+        (b'{"code":"TAIKO_MAINTENANCE"}', 401, False),
+        (b'{"code":"UNAVAILABLE","message":"TAIKO_MAINTENANCE"}', 503, False),
+        (b'{"code":"TAIKO_MAINTENANCE","data":"' + b"x" * 5000 + b'"}', 503, False),
+        (b"not json", 503, False),
+    ],
+)
+def test_sakura_recognizes_only_explicit_maintenance(monkeypatch, body, code, maintenance):
+    class Opener:
+        def open(self, request, timeout):
+            raise urllib.error.HTTPError(
+                request.full_url, code, "private", {"Retry-After": "900"}, io.BytesIO(body)
+            )
+
+    monkeypatch.setattr("urllib.request.build_opener", lambda *args: Opener())
+    with pytest.raises(SakuraAPIError) as caught:
+        SakuraClient("s" * 48).fetch()
+    error = caught.value
+    assert isinstance(error, SakuraMaintenanceError) is maintenance
+    assert error.retry_after == 900 and error.status == code
+    assert "private" not in str(error) and "s" * 48 not in str(error)
+    assert ("15 分钟" in str(error)) is maintenance
+
+
+def test_sakura_maintenance_retries_same_player_then_drains_queue(scheduled, monkeypatch):
+    router, _, client, logger, lines = scheduled
+    kinoko, sakura = router.services.values()
+    progress = SyncProgress("manual", "2026-12-15T02:00:00+08:00")
+    clock = 100
+    events = []
+    fetch = client.fetch
+
+    def maintenance_once():
+        if len(events) == 1:
+            raise SakuraMaintenanceError(900)
+        return fetch()
+
+    async def wait(stop, seconds):
+        nonlocal clock
+        if seconds:
+            assert not router._users["first"].locked()
+            if seconds == 900:
+                assert datetime.fromisoformat(progress.sakura_retry_at).tzinfo == BEIJING
+                assert not sakura.db.get_score_syncs("first")
+                admin = AccountAdmin(router)
+                for action in ("sync", "bind"):
+                    with pytest.raises(AdminError, match="上游维护中") as caught:
+                        await admin.perform({
+                            "owner_id": "qq", "source": "sakura", "action": action,
+                            "token": "s" * 48,
+                        })
+                    assert caught.value.status == 503
+                assert not client.calls
+            clock += seconds
+            events.append(seconds)
+        return stop.is_set()
+
+    async def run():
+        binding = await kinoko._binding("qq")
+        await sakura.store.save({"first": binding, "qq": binding})
+        actual = sakura.force_update
+
+        async def track(owner, *, attempt=None):
+            if attempt:
+                events.append(owner)
+            return await actual(owner, attempt=attempt)
+
+        monkeypatch.setattr("service.monotonic", lambda: clock)
+        monkeypatch.setattr(sakura, "force_update", track)
+        monkeypatch.setattr(client, "fetch", maintenance_once)
+        monkeypatch.setattr(source_service, "_wait_for_stop", wait)
+        await router.sync_bound_scores(asyncio.Event(), logger, progress=progress)
+        assert events == ["first", 900, "first", 10, "qq"]
+        assert progress.sakura_retry_at is None and progress.retries == 1
+        assert progress.processed == progress.total == 3
+        logs = kinoko.db.get_auto_sync_logs()
+        assert logs["runs"][0]["success"] == 3 and logs["runs"][0]["recovered"] == 1
+        assert not logs["items"] and kinoko.db.get_scores("qq")
+        assert len(sakura.db.get_score_syncs("first")) == 1
+        assert sakura.db.get_scores("qq")
+        assert "上游维护中" in str(lines) and "tk_test" not in str(lines)
+
+    asyncio.run(run())
+
+
+def test_manual_maintenance_defers_batch_without_spending_retry(scheduled, monkeypatch):
+    router, _, client, logger, _ = scheduled
+    kinoko, sakura = router.services.values()
+    clock = 100
+    waits = []
+
+    def unavailable():
+        raise SakuraMaintenanceError()
+
+    async def wait(stop, seconds):
+        nonlocal clock
+        if seconds:
+            waits.append(seconds)
+            clock += seconds
+        return False
+
+    async def run():
+        nonlocal clock
+        await sakura.store.save(await kinoko.store.load())
+        monkeypatch.setattr("service.monotonic", lambda: clock)
+        with monkeypatch.context() as patch:
+            patch.setattr(client, "fetch", unavailable)
+            ok, message = await router.manage_source("qq", "sakura", "sync")
+            assert not ok and "上游维护" in message
+        clock += 90
+        monkeypatch.setattr(source_service, "_wait_for_stop", wait)
+        await router.sync_bound_scores(asyncio.Event(), logger, max_retries=0)
+        assert waits == [810] and client.calls == 1
+        assert sakura.db.get_auto_sync_attempts(["qq"])["qq"]["attempt"] == 1
+        run = kinoko.db.get_auto_sync_logs()["runs"][0]
+        assert run["success"] == 2 and run["recovered"] == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("retries", [0, 2])
+def test_sakura_maintenance_exhaustion_preserves_scores_and_skips_others(
+    scheduled, monkeypatch, retries
+):
+    router, _, client, logger, _ = scheduled
+    kinoko, sakura = router.services.values()
+    clock = 100
+    calls = []
+
+    def unavailable():
+        calls.append(clock)
+        raise SakuraMaintenanceError(120)
+
+    async def wait(stop, seconds):
+        nonlocal clock
+        clock += seconds
+        return False
+
+    async def run():
+        binding = await kinoko._binding("qq")
+        await sakura.store.save(dict.fromkeys(("qq", "second", "third"), binding))
+        assert (await sakura.force_update("qq"))[0]
+        previous = sakura.db.get_score_syncs("qq")
+        monkeypatch.setattr("service.monotonic", lambda: clock)
+        monkeypatch.setattr(client, "fetch", unavailable)
+        monkeypatch.setattr(source_service, "_wait_for_stop", wait)
+        await router.sync_bound_scores(asyncio.Event(), logger, max_retries=retries)
+        assert calls == [100 + 120 * i for i in range(retries + 1)]
+        logs = kinoko.db.get_auto_sync_logs()
+        run = logs["runs"][0]
+        assert (run["success"], run["failed"], run["skipped"]) == (1, 1, 2)
+        assert "维护" in run["sources"]["sakura"]["error"]
+        assert len(logs["items"]) == 1 and "维护" in logs["items"][0]["detail"]
+        assert logs["items"][0]["attempt"] == retries + 1
+        assert sakura.db.get_score_syncs("qq") == previous
+        assert not sakura.db.get_auto_sync_attempts(["second", "third"])
+
+    asyncio.run(run())
 
 
 def test_throttle_before_next_owner_then_retry_at_tail_without_holding_locks(scheduled, monkeypatch):

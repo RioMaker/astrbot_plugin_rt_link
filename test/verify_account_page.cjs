@@ -89,6 +89,7 @@ async function main() {
       window.batchRequests = [];
       const progress = () => window.logRunning ? {
         running_since: "2026-12-14T16:00:00Z", trigger: window.batchRequests.length ? "manual" : "scheduled",
+        sakura_retry_at: window.maintenance ? "2026-12-14T16:15:00Z" : null,
         processed: 12, total: 40, retries: 0,
       } : { running_since: null, sync_error: "" };
       const clone = (data) => JSON.parse(JSON.stringify(data));
@@ -631,7 +632,7 @@ async function main() {
     await refreshLogs.click();
     assert.match(await logs.innerText(), /暂无全员同步日志/);
     assert.equal(await logRun.isVisible(), false);
-    await page.evaluate(() => { window.logEmpty = false; window.logRunning = true; });
+    await page.evaluate(() => { window.logEmpty = false; window.logRunning = true; window.maintenance = true; });
     await refreshLogs.click();
     assert.match(await logs.innerText(), /同步正在进行/);
     assert.equal(await logRun.inputValue(), "2");
@@ -639,7 +640,9 @@ async function main() {
     const batchNotice = page.locator("#sync-all-notice");
     assert.equal(await syncAll.isEnabled(), false);
     assert.match(await batchNotice.innerText(), /定时全员同步中/);
-    await page.evaluate(() => { window.logRunning = false; window.rejectBatch = true; });
+    assert.match(await batchNotice.innerText(), /Sakura 上游维护中.*2026\/12\/15 00:15.*重试/);
+    assert.match(await logs.innerText(), /菌菌同步不受影响/);
+    await page.evaluate(() => { window.logRunning = false; window.rejectBatch = true; window.maintenance = false; });
     await refreshLogs.click();
     assert.equal(await syncAll.innerText(), "立即同步所有玩家");
     assert.equal(await page.locator("#auto-sync-enabled").isChecked(), false);
@@ -650,6 +653,7 @@ async function main() {
     await syncAll.evaluate(button => { button.click(); button.click(); });
     assert.equal(await syncAll.isEnabled(), false);
     assert.match(await batchNotice.innerText(), /手动全员同步中.*12 \/ 40/);
+    assert.doesNotMatch(await batchNotice.innerText(), /维护/);
     assert.deepEqual(await page.evaluate(() => window.batchRequests), [{}]);
     const syncPanel = page.locator('[aria-labelledby="sync-settings-title"]');
     await syncPanel.screenshot({ path: path.join(output, "sync-all-mobile-dark.png") });

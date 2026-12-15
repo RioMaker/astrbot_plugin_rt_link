@@ -335,7 +335,7 @@ def search(library, actions):
                     {
                         **common,
                         "status": "index_required",
-                        "message": "当前谱面库需要离线重建有序配置索引。",
+                        "message": "当前谱面库缺少有序配置索引。管理员可执行 /rtlink library retry 安装内置谱面库，或离线重建索引。",
                     }
                     for _ in actions
                 ]

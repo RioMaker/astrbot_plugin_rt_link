@@ -2,7 +2,7 @@
 
 import asyncio
 import sqlite3
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 
 if __package__:
@@ -340,21 +340,31 @@ class MultiSourceService:
         report.bound = len(owners)
         progress.total += report.bound
         pivot = rotation % len(owners) if owners else 0
-        pending = owners[pivot:] + owners[:pivot]
+        pending = deque(owners[pivot:] + owners[:pivot])
         outcomes = report.outcomes
         delay = 0
-        for number in range(1, max_retries + 2):
+        # A manual request may already have observed the outage. Wait
+        # before the first attempt so it does not cost a player a retry.
+        if pending and source == "sakura" and (maintenance := service.sakura_maintenance()):
+            delay = maintenance.retry_after
+            progress.pause_sakura(delay)
+        for pass_index in range(max_retries + 1):
             if not pending or stop.is_set():
                 break
-            # Finish the first pass before retrying transient failures. A long
+            # Per-account transient failures wait until the end of the pass.
             # Retry-After applies to the next account too, even after partial success.
-            if number > 1:
-                delay = max(delay, min(30 * 2 ** (number - 2), 300))
-            retry = []
-            for owner in pending:
-                if await _wait_for_stop(stop, delay):
-                    break
+            if pass_index:
+                delay = max(delay, min(30 * 2 ** (pass_index - 1), 300))
+            retry = deque()
+            while pending:
+                stopped = await _wait_for_stop(stop, delay)
+                if source == "sakura":
+                    progress.sakura_retry_at = None
+                if stopped:
+                    return
                 delay = 0
+                owner = pending.popleft()
+                number = outcomes.get(owner, {}).get("attempt", 0) + 1
                 async with self._users[owner]:
                     if stop.is_set():
                         break
@@ -373,8 +383,6 @@ class MultiSourceService:
                     except Exception:  # noqa: BLE001 -- isolate accounts without leaking credentials
                         ok = False
                     delay = max(interval, attempt.cooldown)
-                    if not ok and attempt.retryable and number <= max_retries:
-                        retry.append(owner)
                     outcomes[owner] = await self._record_attempt(
                         source, owner, binding, number, attempt, ok, logger
                     )
@@ -382,6 +390,17 @@ class MultiSourceService:
                         progress.processed += 1
                     else:
                         progress.retries += 1
+                if attempt.maintenance:
+                    # Probe the same binding after Retry-After. Do not consume
+                    # every other player's retry budget during a single outage.
+                    if number > max_retries:
+                        report.error = "上游仍在维护（HTTP 503），本轮已停止，请在维护结束后同步。"
+                        return
+                    pending.appendleft(owner)
+                    delay = max(delay, min(30 * 2 ** (number - 1), 300))
+                    progress.pause_sakura(delay)
+                elif not ok and attempt.retryable and number <= max_retries:
+                    retry.append(owner)
             pending = retry
 
     async def _record_attempt(self, source, owner, binding, number, attempt, ok, logger):

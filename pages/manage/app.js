@@ -986,8 +986,9 @@ function showBatchStatus(data) {
   updateSyncButton();
   if (batchRunning) {
     const progress = data.total ? `首轮已处理 ${data.processed} / ${data.total} 个绑定，已重试 ${data.retries} 次` : "正在读取绑定";
-    notice(`${triggerName(data)}全员同步中。${progress}。关闭页面后会继续执行。`, false, "sync-all-notice");
-    notice(`${date(data.running_since)} 开始的同步正在进行，结束后将自动刷新日志。`, false, "sync-log-notice");
+    const pause = data.sakura_retry_at ? `Sakura 上游维护中，预计北京时间 ${date(data.sakura_retry_at)} 重试。菌菌同步不受影响。` : "";
+    notice(`${triggerName(data)}全员同步中。${progress}。${pause}关闭页面后会继续执行。`, false, "sync-all-notice");
+    notice(`${date(data.running_since)} 开始的同步正在进行。${pause}结束后将自动刷新日志。`, false, "sync-log-notice");
     if (state.tab === "settings") syncPoll = setTimeout(checkBatchStatus, 5000);
   } else if (data.sync_error) {
     notice(data.sync_error, true, "sync-all-notice");

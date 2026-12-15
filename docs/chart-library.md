@@ -24,7 +24,9 @@
 
 数据包随 Git 仓库一起分发。在 AstrBot 安装或更新插件时保持自动安装开启，镜像地址留空。插件会后台校验并解压内置包，`/rtlink library` 显示 `ready` 后即可查询。
 
-当前数据版为 `2026-10-16.1`，构建为 `20261016-cn-constants-v1`。内置包沿用文件名 `resource/chart-library-20261014.zip`，压缩约 28.2 MiB，解压约 33.0 MiB。版本、字节数与 SHA-256 以 [发布清单](../resource/chart_library.release.json) 为准。
+当前数据版为 `2026-12-15.1`，构建为 `20261016-cn-constants-v1-cfg1`。内置包沿用文件名 `resource/chart-library-20261014.zip`，压缩约 42.3 MiB，解压约 52.3 MiB。版本、字节数与 SHA-256 以 [发布清单](../resource/chart_library.release.json) 为准。
+
+该版本从 `20261016-cn-constants-v1` 的原始 TJA 生成有序配置索引，覆盖 3,299 张谱面和 3,633 条路线。原有谱面分析、曲名、别名和映射保持不变。安装器会核对索引版本和每张谱面的路线覆盖。保持自动安装开启即可从旧版升级，使用镜像时请同步更新镜像文件。
 
 内置包缺失或损坏时会保留已安装的旧库。可重新安装完整插件，或在配置中提供与发布清单字节一致的 HTTPS 镜像，然后执行 `/rtlink library retry`。
 

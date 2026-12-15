@@ -95,7 +95,7 @@ else:
 PLUGIN_NAME = "rt_link"
 PLUGIN_AUTHOR = "Rio"
 PLUGIN_DESC = "太鼓达人成绩查询、AI v2 Rating 与菌菌 / Sakura 账号管理"
-PLUGIN_VERSION = "v0.23.22"
+PLUGIN_VERSION = "v0.23.23"
 
 DEFAULT_AI_QUERY_LIMIT = 2
 REGISTERED_QUERY_TOOL = "query_rtlink_registered"
@@ -261,7 +261,7 @@ class RTLinkPlugin(Star):
         self.leaderboards = LeaderboardPublisher(self.context, kinoko_service, self.data_dir, logger)
         self.binding_chat = BindingChat()
         self.query_registry = QueryRegistry(self.data_dir / "registered_queries.sqlite3")
-        self.query_executor = QueryExecutor(self.query_registry, library)
+        self.query_executor = QueryExecutor(self.query_registry, library, self.chart_installer)
         self.query_drafts = DraftGenerator(self.query_registry, self.context, self.cfg)
         self.sync_runner = ScoreSyncRunner(self.service, logger, self._refresh_sync_hint)
         self.auto_sync = None

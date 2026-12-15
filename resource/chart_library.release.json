@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "version": "2026-10-16.1",
-  "buildId": "20261016-cn-constants-v1",
+  "version": "2026-12-15.1",
+  "buildId": "20261016-cn-constants-v1-cfg1",
   "archiveFile": "chart-library-20261014.zip",
-  "archiveBytes": 29584979,
-  "archiveSha256": "9fd8a170c7519ca6742af41c3dd9b388f53e3ec33ee528bd3202ff482c191f05",
-  "unpackedBytes": 34589207,
+  "archiveBytes": 44374411,
+  "archiveSha256": "5127b226172b06630e950c02e6ca7193d627a8c2d50ab2e2a1c2b20fed9fe88e",
+  "unpackedBytes": 54885010,
   "chartsSha256": "4da033a2115c64295272fb10ddb9b772cc23d7eb31f9917d796e055745e9d99d"
 }

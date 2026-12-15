@@ -27,15 +27,21 @@
 
 `registered_query_drafts_enabled` 默认关闭。开启后还需设置 `registered_query_draft_provider` 为与当前群 AI 不同的 AstrBot 聊天模型配置 ID。群 AI 只提交结构化的组合动作或固定筛选需求；独立模型返回经校验、限频和去重的草稿。每小时最多 6 次生成申请，待审 AI 草稿上限 20 个，限额与去重记录存于本地注册库。不同配置 ID 是否共享服务商额度取决于管理员的账户设置。管理员可以在管理页查看和启用。普通空结果、索引缺失和临时失败不生成草稿。
 
+## 安装有序配置索引
+
+从 v0.23.23 起，插件内置的公共谱面库已包含三种查询需要的索引。默认开启自动安装，升级后会在后台校验并切换版本，保留旧库。调试页最多等待正在进行的安装 2 秒。管理员可用 `/rtlink library` 确认安装状态为 `ready` 且 `library.configurationIndexVersion` 为 `1`，再运行「近似难度曲」的默认示例。
+
+如果旧库返回 `index_required`，请先检查安装状态、配额和镜像文件。关闭自动安装时，管理员仍可用 `/rtlink library retry` 安装当前发布包。使用自定义谱面库且需要保留该库时，可按下文离线重建。
+
 ## 从本地谱面库重建索引
 
-随仓库分发的旧谱面包可以离线升级。先确认本地已有完整 `chart_library` 目录（可由原插件的默认安装流程生成），停止 AstrBot 后从更新后的插件目录执行：
+先确认本地已有完整 `chart_library` 目录，停止 AstrBot 后从更新后的插件目录执行以下命令。
 
 ```bash
 python scripts/rebuild_configuration_index.py --library /path/to/astrbot/data/plugin_data/astrbot_plugin_rt_link/chart_library
 ```
 
-脚本从该版本自己的原始 TJA 归档构建，核对归档和每张谱面的来源、难度、路线及击打计数，再原子切换到新 buildId。旧版保留，可修改 `current.json` 中的 buildId 回退。已生成当前索引时再次执行会直接显示当前 buildId。默认安装会沿用从当前发布版本重建的本地索引。上游发布标识变更后，会安装新版本，届时请再核对索引。显式配置下载镜像或执行 `/rtlink library retry` 仍按固定发布包逻辑运行，可能需要再次重建。维护完整上游数据的本地环境也可用原有 `scripts/build_chart_library.py` 生成包含索引的新版本。
+脚本从该版本自己的原始 TJA 归档构建，核对归档和每张谱面的来源、难度、路线及击打计数，再原子切换到新 buildId。旧版保留，可修改 `current.json` 中的 buildId 回退。已生成当前索引时再次执行会直接显示当前 buildId。若要长期使用其他版本的自建库，请关闭自动安装。显式配置下载镜像或执行 `/rtlink library retry` 仍按固定发布包逻辑运行。维护完整上游数据的本地环境也可用 `scripts/build_chart_library.py` 生成包含索引的新版本。
 
 ## 离线验收
 

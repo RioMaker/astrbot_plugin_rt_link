@@ -17,7 +17,9 @@ import time
 import unicodedata
 from collections import defaultdict
 from datetime import datetime, timezone
+from math import ceil
 from pathlib import Path
+from time import monotonic
 from typing import ClassVar
 from weakref import WeakKeyDictionary
 
@@ -32,7 +34,7 @@ if __package__:
     from . import song_alias as song_alias_mod
     from .account_identity import unbound_message
     from .api_client import KinokoClient, KinokoAPIError
-    from .sakura_client import normalize_sakura
+    from .sakura_client import SakuraMaintenanceError, normalize_sakura
     from .dan_query import evaluate_player_dan_text
     from .help_image import render_help_image
     from .improve_image import render_improve_image
@@ -53,7 +55,7 @@ else:
     import song_alias as song_alias_mod
     from account_identity import unbound_message
     from api_client import KinokoClient, KinokoAPIError
-    from sakura_client import normalize_sakura
+    from sakura_client import SakuraMaintenanceError, normalize_sakura
     from dan_query import evaluate_player_dan_text
     from help_image import render_help_image
     from improve_image import render_improve_image
@@ -422,6 +424,7 @@ class ScoreService:
         self.medals = None  # 由多来源路由注入，共用一套用户勋章。
         self.alias_db = alias_db if alias_db is not None else score_db
         self.provider = provider
+        self._sakura_resume_at = 0.0
         self.provider_label = "Sakura" if provider == "sakura" else "菌菌"
         self.score_rank = score_rank or score_rank_mod.empty_score_rank()
         # 连打资料（黄色連打秒数 / 風船）：用来把「还差几打连打」换算成秒速。
@@ -515,11 +518,27 @@ class ScoreService:
             return False, verified
         return await self.commit_kinoko_bind(qq, *verified)
 
+    def sakura_maintenance(self):
+        remaining = ceil(self._sakura_resume_at - monotonic())
+        return SakuraMaintenanceError(remaining) if remaining > 0 else None
+
+    async def _fetch_sakura(self, client):
+        # Binding, manual sync and background jobs share one provider cooldown.
+        if maintenance := self.sakura_maintenance():
+            raise maintenance
+        try:
+            return await asyncio.to_thread(client.fetch)
+        except SakuraMaintenanceError as error:
+            self._sakura_resume_at = max(
+                self._sakura_resume_at, monotonic() + error.retry_after
+            )
+            raise
+
     async def verify_sakura_bind(self, qq, token):
         if not qq:
             return False, "无法获取你的 QQ 号。"
         try:
-            payload = await asyncio.to_thread(self._client(token).fetch)
+            payload = await self._fetch_sakura(self._client(token))
             normalized = normalize_sakura(payload)
         except KinokoAPIError as error:
             detail = str(error).replace(token, "[redacted]")
@@ -607,7 +626,7 @@ class ScoreService:
 
         if self.provider == "sakura":
             try:
-                raw = await asyncio.to_thread(client.fetch)
+                raw = await self._fetch_sakura(client)
                 payload = normalize_sakura(raw, player_id)
                 actual_server = payload["data"]["playedRecords"]["server"]
                 if actual_server != server:

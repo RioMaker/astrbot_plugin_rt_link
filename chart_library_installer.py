@@ -20,8 +20,10 @@ import aiohttp
 
 if __package__:
     from .chart_library import _file_sha256
+    from .configuration_index import INDEX_VERSION
 else:
     from chart_library import _file_sha256
+    from configuration_index import INDEX_VERSION
 
 
 class InstallError(Exception):
@@ -127,10 +129,15 @@ class ChartLibraryInstaller:
         )
         return self._task
 
-    async def ensure(self, *, wait_seconds=2.0):
-        task = self.start()
-        if task:
+    async def wait_pending(self, *, wait_seconds=2.0):
+        """Read-only queries may join startup without initiating an install."""
+        task = self._task
+        if task and not task.done():
             await asyncio.wait({task}, timeout=wait_seconds)
+
+    async def ensure(self, *, wait_seconds=2.0):
+        self.start()
+        await self.wait_pending(wait_seconds=wait_seconds)
         # A previous compatible library remains queryable during an update or
         # download failure. The caller returns the build ID with every result.
         if self._state == "ready":
@@ -322,6 +329,8 @@ class ChartLibraryInstaller:
             raise InstallError("分析库版本或歌曲目录校验失败。")
         if set(manifest["files"]) != {"analysis.sqlite3", "tja.zip", "sources.json"}:
             raise InstallError("分析库文件清单无效。")
+        if manifest.get("configurationIndexVersion") != INDEX_VERSION:
+            raise InstallError("分析库缺少当前版本的有序配置索引，请检查安装包。")
         for name, meta in manifest["files"].items():
             path = directory / name
             if (
@@ -343,6 +352,11 @@ class ChartLibraryInstaller:
                 != manifest["analyses"]
             ):
                 raise InstallError("分析数据库记录数量不符。")
+            if db.execute(
+                "SELECT 1 FROM charts c WHERE NOT EXISTS "
+                "(SELECT 1 FROM configuration_routes r WHERE r.chart_key=c.key) LIMIT 1"
+            ).fetchone():
+                raise InstallError("有序配置索引缺少谱面，请检查安装包。")
 
     def _publish(self, directory):
         # Readers finish before a same-version repair renames the database.

@@ -471,6 +471,7 @@ class AccountAdmin:
                 ok, _ = await self.router.bind(owner, token, player, server, origin=origin)
             if not ok:
                 # Provider failures can contain request URLs/credentials; never echo them.
+                self._check_maintenance(source)
                 raise AdminError(
                     "绑定验证失败，请检查凭据、玩家信息和来源服务状态。",
                     422,
@@ -481,6 +482,8 @@ class AccountAdmin:
         else:
             ok, detail = await self.router.manage_source(owner, source, action)
             if not ok:
+                if action == "sync":
+                    self._check_maintenance(source)
                 raise AdminError(
                     "同步失败，请检查该来源的绑定和服务状态。"
                     if action == "sync"
@@ -493,6 +496,12 @@ class AccountAdmin:
                 "unbind": "该来源已解绑，历史成绩保留。",
             }[action]
         return {"message": message, "account": await self.account(owner)}
+
+    def _check_maintenance(self, source):
+        if source == "sakura":
+            maintenance = self.router.services[source].sakura_maintenance()
+            if maintenance:
+                raise AdminError(str(maintenance), 503)
 
 
 def sync_log_hint(logs):
