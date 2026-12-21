@@ -296,6 +296,80 @@ def test_render_all_changes_and_best20_markers(tmp_path, monkeypatch):
         assert im.width == 1440 and im.height > 5000
 
 
+def test_sync_cards_distinguish_difficulties_and_use_current_badges(monkeypatch):
+    import profile_image as renderer
+
+    base = {"id": 285, "title": "千本樱", "previousScore": 970000}
+    oni = {**base, "level": 4, "highScore": 990000, "delta": 20000}
+    ura = {**base, "level": 5, "highScore": 960000, "delta": -10000}
+    new = {
+        "id": 463, "level": 4, "title": "超长曲名" * 15,
+        "previousScore": None, "highScore": 908900, "delta": None,
+    }
+    changes = {"baseline": True, "items": [oni, ura, new]}
+    data = renderer.build_profile_data({
+        "records": [
+            {**ura, "rating": 8.6, "accuracy": 0.9876},
+            {**oni, "rating": 7.5, "accuracy": 0.999999},
+        ],
+        "profileScoreRows": [
+            {**ura, "clearCount": 1, "bestScoreRank": 6},
+            {**oni, "fullComboCount": 1, "bestScoreRank": 7},
+            new,
+        ],
+        "profileSyncChanges": changes,
+    })
+    assets, labels = [], []
+    asset, txt = renderer.asset, renderer.txt
+
+    def capture_asset(im, name, *args):
+        assets.append(name)
+        asset(im, name, *args)
+
+    def capture_text(draw, value, *args, **kwargs):
+        labels.append(str(value))
+        txt(draw, value, *args, **kwargs)
+
+    monkeypatch.setattr(renderer, "asset", capture_asset)
+    monkeypatch.setattr(renderer, "txt", capture_text)
+    panel = Image.new("RGBA", (1440, renderer.sync_changes_height(changes)))
+    renderer.ProfileRenderer(data).sync_changes(panel, 0)
+    assert assets == ["oni", "rank-7", "crown-fc", "ura", "rank-6", "crown-clear", "oni"]
+    assert labels.count("千本樱") == 2
+    assert any(s.startswith("超长曲名") and s.endswith("…") for s in labels)
+    assert {"↑ +20,000", "↓ -10,000", "新收录", "暂无单谱 Rating"} <= set(labels)
+    assert {"Rating 7.50", "精度 99.99%", "Rating 8.60", "精度 98.76%"} <= set(labels)
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 4, 5, 6, 24, 25])
+def test_sync_cards_fill_rows_without_overrunning_section(count):
+    import profile_image as renderer
+
+    items = [
+        {"id": i, "level": 4, "title": f"曲目{i}", "previousScore": 1,
+         "highScore": 1023456, "delta": 1023455}
+        for i in range(count)
+    ]
+    changes = {"baseline": True, "items": items}
+    data = renderer.build_profile_data({"profileSyncChanges": changes})
+    height = renderer.sync_changes_height(changes)
+    panel = Image.new("RGBA", (1440, height + 64))
+    renderer.ProfileRenderer(data).sync_changes(panel, 0)
+    # The right edge of every row is occupied, including a tail of one or two charts.
+    y = 98
+    triples, singles = divmod(min(count, 24), 3)
+    for _ in range(triples):
+        assert all(panel.getpixel((x, y + 24))[3] for x in (80, 520, 960, 1360))
+        assert panel.getpixel((500, y + 24))[3] == 0
+        y += renderer.SYNC_CARD_STEP
+    for _ in range(singles):
+        assert all(panel.getpixel((x, y + 24))[3] for x in (80, 500, 1360))
+        y += renderer.SYNC_STRIP_STEP
+    if count > 24:
+        assert panel.getpixel((1360, y + 22))[3]
+    assert panel.getbbox()[3] <= height
+
+
 @pytest.mark.parametrize("mismatch", ["playerId", "server", "source"])
 def test_profile_values_reject_other_identities(mismatch):
     previous = {

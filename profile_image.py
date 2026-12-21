@@ -35,6 +35,8 @@ NEXT_CARD_STEP = 330
 NEXT_NOTE_HEIGHT = 88
 DIFFICULTY_ASSETS = {4: 'oni', 5: 'ura'}
 MAX_SYNC_CHANGE_ITEMS = 24
+SYNC_CARD_STEP = 144
+SYNC_STRIP_STEP = 68
 
 
 def _parse_iso_dt(value):
@@ -219,8 +221,13 @@ def metric_change_label(delta, digits):
     return f"{arrow} {delta:+.{digits}f}", TEAL if delta > 0 else RED
 
 
-def sync_pair_step(items):
-    return 140 if any(r.get("ratingDelta") for r in items) else 108
+def _sync_rows(visible):
+    """Align triples with BEST 20 and give each remaining chart a full line."""
+    end = len(visible) // 3 * 3
+    for start in range(0, end, 3):
+        yield visible[start : start + 3], SYNC_CARD_STEP
+    for row in visible[end:]:
+        yield (row,), SYNC_STRIP_STEP
 
 
 def card_rating_ceiling(row):
@@ -235,11 +242,7 @@ def sync_changes_height(changes):
         return 0
     items = changes["items"]
     visible = items[:MAX_SYNC_CHANGE_ITEMS]
-    rows_height = (
-        sum(sync_pair_step(visible[i : i + 2]) for i in range(0, len(visible), 2))
-        if visible
-        else 72
-    )
+    rows_height = sum(step for _, step in _sync_rows(visible)) if visible else 72
     overflow_height = 56 if len(items) > MAX_SYNC_CHANGE_ITEMS else 0
     return 98 + rows_height + overflow_height + 42
 
@@ -255,6 +258,84 @@ def card_rating_text(row):
     ):
         return f"{ceiling - 0.01:.2f}"
     return f"{value:.2f}"
+
+
+def card_accuracy_text(accuracy):
+    value = min(accuracy * 100, 99.99) if accuracy < 1 else 100
+    return f"{value:.2f}%"
+
+
+def _sync_heading(im, row, score, x, cy, width):
+    """Use the same difficulty sprites and current best badges as the profile."""
+    asset(im, DIFFICULTY_ASSETS[row["level"]], x, cy - 21, 42, 42)
+    right = x + width
+    rank = card_score_rank(score)
+    if rank is not None:
+        asset(im, f"rank-{rank}", right - 37, cy - 18, 37, 36)
+        right -= 42
+    state = theme.crown_state(score)
+    if state != "none":
+        asset(im, f"crown-{state}", right - 38, cy - 18, 38, 36)
+        right -= 44
+    name = title(row)
+    available = right - x - 56
+    size = 24
+    while size > 18 and _font(size).getlength(name) > available:
+        size -= 1
+    txt(
+        ImageDraw.Draw(im), theme.ellipsize(name, available, size),
+        x + 52, cy - size // 2, size, INK, True,
+    )
+
+
+def _sync_score(d, row, x, cy, width):
+    old, new = row["previousScore"], row["highScore"]
+    previous = f"{old:,}" if old is not None else "—"
+    current = f"{new:,}" if new is not None else "—"
+    line = f"最高分  {current}" if row["delta"] is None else f"{previous}  →  {current}"
+    label, color = score_change_label(row)
+    badge = max(116, math.ceil(_font(20).getlength(label)) + 18)
+    fill = {TEAL: "#def1ea", RED: "#fce9e4"}.get(color, "#eef0ef")
+    size = 22
+    while size > 16 and _font(size).getlength(line) + badge + 8 > width:
+        size -= 1
+    txt(d, line, x, cy - size // 2 + 2, size, INK)
+    box(d, x + width - badge, cy - 16, badge, 32, fill, None, 8)
+    txt(d, label, x + width - badge // 2, cy - 10, 20, color, True, "center")
+
+
+def _sync_rating(d, row, record, x, cy, width):
+    if row.get("ratingDelta"):
+        line = f"Rating {row['previousRating']:.2f} → {row['rating']:.2f}"
+        label, color = metric_change_label(row["ratingDelta"], 2)
+    elif record:
+        line = f"Rating {card_rating_text(record)}"
+        label = f"精度 {card_accuracy_text(record['accuracy'])}" if record["accuracy"] else ""
+        color = MUTED
+    else:
+        txt(d, "暂无单谱 Rating", x, cy - 10, 19, MUTED)
+        return
+    txt(d, line, x, cy - 10, 20, MUTED)
+    if label:
+        txt(d, label, x + width - 5, cy - 10, 20, color, True, "right")
+
+
+def _sync_card(im, row, score, record, x, y, *, strip):
+    d = ImageDraw.Draw(im)
+    fill = "#f7f5fe" if row["level"] == 5 else WHITE
+    if strip:
+        box(d, x, y, 1300, SYNC_STRIP_STEP - 10, fill, LINE, 12)
+        for dx in (493, 909):
+            d.line((x + dx, y + 11, x + dx, y + 47), fill=LINE)
+        _sync_heading(im, row, score, x + 14, y + 29, 462)
+        _sync_score(d, row, x + 513, y + 29, 376)
+        _sync_rating(d, row, record, x + 930, y + 29, 352)
+    else:
+        box(d, x, y, 420, SYNC_CARD_STEP - 12, fill, LINE, 14)
+        _sync_heading(im, row, score, x + 14, y + 28, 392)
+        d.line((x + 16, y + 54, x + 404, y + 54), fill=LINE)
+        _sync_score(d, row, x + 18, y + 77, 384)
+        _sync_rating(d, row, record, x + 18, y + 110, 384)
 
 
 def card(im, row, index, x, y, w=420, h=244, change=None):
@@ -318,8 +399,7 @@ def card(im, row, index, x, y, w=420, h=244, change=None):
     constant = f"{row['aiConstant']:.1f}" if row["aiConstant"] is not None else "—"
     txt(d, constant, x + 210, y + 176, 23, INK, align="center")
     txt(d, "精度", x + w - 24, y + 155, 15, MUTED, align="right")
-    accuracy_value = min(row["accuracy"] * 100, 99.99) if row["accuracy"] < 1 else 100
-    accuracy = f"{accuracy_value:.2f}%"
+    accuracy = card_accuracy_text(row["accuracy"])
     if row["accuracy"] >= 1:
         colored_text(im, accuracy, x + w - 24, y + 176, 23, 8, "right")
     else:
@@ -420,13 +500,13 @@ class ProfileRenderer:
         self.data = data
         self.analysis = data['analysis']
         self.best_rows = best20(self.analysis['records'])
-        self.normalized = {'rows': data['scoreRows']}
+        self.score_by_chart = {(r["id"], r["level"]): r for r in data["scoreRows"]}
         self.improvement = data['improvement']
         self.sync_label = data['syncLabel']
 
     def overview(self, im):
         d = ImageDraw.Draw(im)
-        rows = [r for r in self.normalized['rows'] if r['level'] in (4, 5)]
+        rows = [r for r in self.data['scoreRows'] if r['level'] in (4, 5)]
         counts = profile_overview_counts(rows)
         ranks = {rank: counts[f"rank:{rank}"] for rank in range(1, 9)}
         states = {
@@ -577,15 +657,12 @@ class ProfileRenderer:
             (r["id"], r["level"]): r
             for r in (self.analysis.get("profileSyncChanges") or {}).get("items", [])
         }
-        scores = {
-            (r["id"], r["level"]): r.get("highScore") for r in self.data["scoreRows"]
-        }
         step = BEST_CARD_STEP
         for i, row in enumerate(rows):
             key = (row["id"], row["level"])
             card(
                 im,
-                {**row, "highScore": scores.get(key, row.get("highScore"))},
+                {**row, "highScore": self.score_by_chart.get(key, row).get("highScore")},
                 i + 1,
                 70 + i % 3 * 440,
                 y + i // 3 * step,
@@ -630,46 +707,17 @@ class ProfileRenderer:
             elif not changes.get("ratingBaseline"):
                 note = "最高分无变化。玩家 Rating 基线已建立，有变化时将显示升降。"
             txt(d, note, 94, top + 24, 22, MUTED)
+            return
         visible = items[:MAX_SYNC_CHANGE_ITEMS]
+        records = {(r["id"], r["level"]): r for r in self.analysis["records"]}
         yy = top
-        for start in range(0, len(visible), 2):
-            pair = visible[start : start + 2]
-            step = sync_pair_step(pair)
-            for i, row in enumerate(pair):
-                x = 70 + i * 665
-                box(d, x, yy, 635, step - 14)
-                difficulty = "里" if row["level"] == 5 else "鬼"
-                txt(
-                    d,
-                    theme.ellipsize(f"{difficulty} · {title(row)}", 583, 22),
-                    x + 24,
-                    yy + 15,
-                    22,
-                    INK,
-                    True,
+        for group, step in _sync_rows(visible):
+            for i, row in enumerate(group):
+                key = (row["id"], row["level"])
+                _sync_card(
+                    im, row, self.score_by_chart.get(key, {}), records.get(key),
+                    70 + i * 440, yy, strip=len(group) == 1,
                 )
-                previous = (
-                    f"{row['previousScore']:,}"
-                    if row["previousScore"] is not None
-                    else "—"
-                )
-                current = (
-                    f"{row['highScore']:,}" if row["highScore"] is not None else "—"
-                )
-                txt(d, f"{previous} → {current}", x + 24, yy + 55, 20, MUTED)
-                label, color = score_change_label(row)
-                txt(d, label, x + 611, yy + 55, 20, color, True, "right")
-                if row.get("ratingDelta"):
-                    value, color = metric_change_label(row["ratingDelta"], 2)
-                    txt(
-                        d,
-                        f"Rating {row['previousRating']:.2f} → {row['rating']:.2f}",
-                        x + 24,
-                        yy + 89,
-                        19,
-                        INK,
-                    )
-                    txt(d, value, x + 611, yy + 89, 19, color, True, "right")
             yy += step
         hidden = len(items) - len(visible)
         if hidden > 0:
