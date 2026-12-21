@@ -35,8 +35,8 @@ NEXT_CARD_STEP = 330
 NEXT_NOTE_HEIGHT = 88
 DIFFICULTY_ASSETS = {4: 'oni', 5: 'ura'}
 MAX_SYNC_CHANGE_ITEMS = 24
+SYNC_COLUMNS = 3
 SYNC_CARD_STEP = 144
-SYNC_STRIP_STEP = 68
 
 
 def _parse_iso_dt(value):
@@ -221,15 +221,6 @@ def metric_change_label(delta, digits):
     return f"{arrow} {delta:+.{digits}f}", TEAL if delta > 0 else RED
 
 
-def _sync_rows(visible):
-    """Align triples with BEST 20 and give each remaining chart a full line."""
-    end = len(visible) // 3 * 3
-    for start in range(0, end, 3):
-        yield visible[start : start + 3], SYNC_CARD_STEP
-    for row in visible[end:]:
-        yield (row,), SYNC_STRIP_STEP
-
-
 def card_rating_ceiling(row):
     try:
         return calc_rating(float(row["aiConstant"]), 1.0)
@@ -237,14 +228,21 @@ def card_rating_ceiling(row):
         return None
 
 
+def _sync_grid(count):
+    """Return the card origin and height relative to the section heading."""
+    if 0 < count < SYNC_COLUMNS:
+        # The heading and summary occupy the first column beside the cards.
+        return 510, 0, SYNC_CARD_STEP
+    return 70, 98, math.ceil(count / SYNC_COLUMNS) * SYNC_CARD_STEP if count else 72
+
+
 def sync_changes_height(changes):
     if changes is None:
         return 0
     items = changes["items"]
-    visible = items[:MAX_SYNC_CHANGE_ITEMS]
-    rows_height = sum(step for _, step in _sync_rows(visible)) if visible else 72
+    _, offset, rows_height = _sync_grid(min(len(items), MAX_SYNC_CHANGE_ITEMS))
     overflow_height = 56 if len(items) > MAX_SYNC_CHANGE_ITEMS else 0
-    return 98 + rows_height + overflow_height + 42
+    return offset + rows_height + overflow_height + 42
 
 
 def card_rating_text(row):
@@ -320,22 +318,14 @@ def _sync_rating(d, row, record, x, cy, width):
         txt(d, label, x + width - 5, cy - 10, 20, color, True, "right")
 
 
-def _sync_card(im, row, score, record, x, y, *, strip):
+def _sync_card(im, row, score, record, x, y):
     d = ImageDraw.Draw(im)
     fill = "#f7f5fe" if row["level"] == 5 else WHITE
-    if strip:
-        box(d, x, y, 1300, SYNC_STRIP_STEP - 10, fill, LINE, 12)
-        for dx in (493, 909):
-            d.line((x + dx, y + 11, x + dx, y + 47), fill=LINE)
-        _sync_heading(im, row, score, x + 14, y + 29, 462)
-        _sync_score(d, row, x + 513, y + 29, 376)
-        _sync_rating(d, row, record, x + 930, y + 29, 352)
-    else:
-        box(d, x, y, 420, SYNC_CARD_STEP - 12, fill, LINE, 14)
-        _sync_heading(im, row, score, x + 14, y + 28, 392)
-        d.line((x + 16, y + 54, x + 404, y + 54), fill=LINE)
-        _sync_score(d, row, x + 18, y + 77, 384)
-        _sync_rating(d, row, record, x + 18, y + 110, 384)
+    box(d, x, y, 420, SYNC_CARD_STEP - 12, fill, LINE, 14)
+    _sync_heading(im, row, score, x + 14, y + 28, 392)
+    d.line((x + 16, y + 54, x + 404, y + 54), fill=LINE)
+    _sync_score(d, row, x + 18, y + 77, 384)
+    _sync_rating(d, row, record, x + 18, y + 110, 384)
 
 
 def card(im, row, index, x, y, w=420, h=244, change=None):
@@ -689,14 +679,15 @@ class ProfileRenderer:
                 local_time = changed_at.astimezone(timezone(timedelta(hours=8)))
                 source = f"{source} · {local_time:%Y.%m.%d %H:%M}"
         d = ImageDraw.Draw(im)
-        theme.section(
-            d,
-            "03 / SYNC CHANGES",
-            "最近一次成绩变化",
-            y,
-            f"{source} · 分数 ↑ {up} / ↓ {down} · Rating {ratings} 首 · 新收录 {new} 首",
-        )
-        top = y + 98
+        visible = items[:MAX_SYNC_CHANGE_ITEMS]
+        left, offset, rows_height = _sync_grid(len(visible))
+        summary = f"分数 ↑ {up} / ↓ {down} · Rating {ratings} 首 · 新收录 {new} 首"
+        note = " · ".join(filter(None, (source, summary))) if offset else ""
+        theme.section(d, "03 / SYNC CHANGES", "最近一次成绩变化", y, note)
+        if not offset:
+            txt(d, source, 70, y + 86, 18, MUTED)
+            txt(d, summary, 70, y + 114, 19, MUTED)
+        top = y + offset
         if not items:
             box(d, 70, top, 1300, 72)
             note = "暂无单曲最高分或单曲 Rating 变化。"
@@ -708,19 +699,17 @@ class ProfileRenderer:
                 note = "最高分无变化。玩家 Rating 基线已建立，有变化时将显示升降。"
             txt(d, note, 94, top + 24, 22, MUTED)
             return
-        visible = items[:MAX_SYNC_CHANGE_ITEMS]
         records = {(r["id"], r["level"]): r for r in self.analysis["records"]}
-        yy = top
-        for group, step in _sync_rows(visible):
-            for i, row in enumerate(group):
-                key = (row["id"], row["level"])
-                _sync_card(
-                    im, row, self.score_by_chart.get(key, {}), records.get(key),
-                    70 + i * 440, yy, strip=len(group) == 1,
-                )
-            yy += step
+        for index, row in enumerate(visible):
+            key = (row["id"], row["level"])
+            line, column = divmod(index, SYNC_COLUMNS)
+            _sync_card(
+                im, row, self.score_by_chart.get(key, {}), records.get(key),
+                left + column * 440, top + line * SYNC_CARD_STEP,
+            )
         hidden = len(items) - len(visible)
         if hidden > 0:
+            yy = top + rows_height
             box(d, 70, yy, 1300, 44, "#f4f2eb", LINE, 10)
             txt(
                 d,

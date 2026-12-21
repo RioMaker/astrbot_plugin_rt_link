@@ -342,12 +342,22 @@ def test_sync_cards_distinguish_difficulties_and_use_current_badges(monkeypatch)
 
 
 @pytest.mark.parametrize("count", [1, 2, 3, 4, 5, 6, 24, 25])
-def test_sync_cards_fill_rows_without_overrunning_section(count):
+def test_sync_cards_keep_vertical_layout_in_partial_rows(count, monkeypatch):
     import profile_image as renderer
 
+    positions = []
+    original = renderer.txt
+
+    def capture(draw, value, x, y, *args, **kwargs):
+        if str(value).startswith("曲目") or "→" in str(value):
+            positions.append((x, y))
+        original(draw, value, x, y, *args, **kwargs)
+
+    monkeypatch.setattr(renderer, "txt", capture)
     items = [
         {"id": i, "level": 4, "title": f"曲目{i}", "previousScore": 1,
-         "highScore": 1023456, "delta": 1023455}
+         "highScore": 1023456, "delta": 1023455,
+         "previousRating": 8.0, "rating": 8.2, "ratingDelta": 0.2}
         for i in range(count)
     ]
     changes = {"baseline": True, "items": items}
@@ -355,18 +365,31 @@ def test_sync_cards_fill_rows_without_overrunning_section(count):
     height = renderer.sync_changes_height(changes)
     panel = Image.new("RGBA", (1440, height + 64))
     renderer.ProfileRenderer(data).sync_changes(panel, 0)
-    # The right edge of every row is occupied, including a tail of one or two charts.
-    y = 98
-    triples, singles = divmod(min(count, 24), 3)
-    for _ in range(triples):
-        assert all(panel.getpixel((x, y + 24))[3] for x in (80, 520, 960, 1360))
-        assert panel.getpixel((500, y + 24))[3] == 0
-        y += renderer.SYNC_CARD_STEP
-    for _ in range(singles):
-        assert all(panel.getpixel((x, y + 24))[3] for x in (80, 500, 1360))
-        y += renderer.SYNC_STRIP_STEP
+    # Short lists place the summary in the first column. Each song still has
+    # three stacked lines, even when only one card is left on the final row.
+    visible = min(count, 24)
+    assert len(positions) == visible * 3
+    for index in range(0, len(positions), 3):
+        name, score, rating = positions[index : index + 3]
+        assert name[1] < score[1] < rating[1] < name[1] + renderer.SYNC_CARD_STEP
+        assert score[0] == rating[0]
+        assert abs(name[0] - score[0]) < 60
+    rows = (visible + 2) // 3
+    first = 1 if visible < 3 else 0
+    top = 0 if first else 98
+    for line in range(rows):
+        y = top + line * renderer.SYNC_CARD_STEP
+        for column, x in enumerate((80, 520, 960)):
+            if column < first:
+                continue
+            occupied = line * 3 + column - first < visible
+            for offset in (28, 77, 110):
+                assert bool(panel.getpixel((x, y + offset))[3]) == occupied
+        assert not any(panel.getpixel((x, y + 28))[3] for x in (500, 940))
+    y = top + rows * renderer.SYNC_CARD_STEP
     if count > 24:
         assert panel.getpixel((1360, y + 22))[3]
+    assert height == y + 42 + (56 if count > 24 else 0)
     assert panel.getbbox()[3] <= height
 
 
