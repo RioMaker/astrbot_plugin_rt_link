@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>太鼓谱面难度对照 · RTLink × OurTaiko V2</title>
+<style>
+:root{--ink:#172e32;--soft:#546b6e;--line:#d8e2e0;--paper:#f5f7f5;--panel:white;--ai:#007d78;--v2:#b94b28;--band:#e8f3f0;--hot:#fbeee7;--trace:rgba(50,103,108,.027);--focus:#354a9f;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--ink:#e1eeeb;--soft:#a7bfbc;--line:#334b4a;--paper:#101a1c;--panel:#172425;--ai:#5fd7c5;--v2:#ff9f72;--band:#203b38;--hot:#492e25;--trace:rgba(133,197,192,.022);--focus:#b0bbfd;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.6 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{margin:auto;max-width:1200px;padding:32px clamp(12px,3.5vw,44px) 44px}
+header,.bar,.tabs,.legend,.badges,.readout,.foot{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header,.bar,.foot{justify-content:space-between}header{border-bottom:1px solid var(--line);padding-bottom:17px}
+.brand,.kicker{letter-spacing:.12em;font:600 12px/1.5 ui-monospace,monospace;color:var(--ai)}.brand{letter-spacing:.09em;display:flex;gap:10px;align-items:center}
+.brand svg{width:40px;height:23px}.muted,small,footer{color:var(--soft)}small{font-size:12px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(26px,4vw,42px);letter-spacing:-.04em;line-height:1.25;margin:24px 0 10px}h2{font-size:19px;line-height:1.4}h3{font-size:21px;line-height:1.35;overflow-wrap:anywhere;margin-bottom:6px}
+.hero{margin-bottom:22px}.hero strong{color:var(--ai)}.section{padding:clamp(14px,2.5vw,26px);background:var(--panel);border:1px solid var(--line);border-radius:16px;margin:16px 0}
+.tabs{gap:3px;border:1px solid var(--line);border-radius:9px;padding:3px}button,select,input{font:inherit;background:var(--panel);color:var(--ink);line-height:1.5;border:1px solid var(--line);padding:7px 10px;border-radius:7px;max-width:100%;min-width:0}
+button,select,summary{cursor:pointer}button:hover:not(:disabled),select:hover{border-color:var(--ai)}button:disabled{opacity:.5;cursor:default}.tabs button{border:0;padding:5px 10px;font-size:13px}.tabs button[aria-pressed=true]{background:var(--ink);color:var(--panel)}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);margin:20px 0 12px;padding:16px 0;border-block:1px solid var(--line);gap:14px}
+.stats span{display:block;color:var(--soft);font-size:13px}.stats b{font-size:clamp(22px,3.1vw,33px);line-height:1.4;font-weight:570;letter-spacing:-.035em}
+.ai{color:var(--ai)}.v2{color:var(--v2)}.legend{gap:14px;font-size:13px;color:var(--soft);margin:12px 0}.swatch{display:inline-block;width:18px;margin-right:5px;vertical-align:middle;border-top:3px solid currentColor}.v2 .swatch{border-top-style:dashed}
+.region{display:inline-block;width:16px;height:11px;background:var(--band);margin-right:5px;vertical-align:middle}
+canvas{display:block;width:100%;height:300px;touch-action:pan-y}#overview{height:clamp(245px,30vw,340px);cursor:crosshair}#detail{cursor:crosshair}
+.readout{justify-content:space-between;gap:6px;background:var(--paper);padding:10px 13px;border-radius:9px;min-height:46px;overflow-wrap:anywhere}
+.readout span{font-size:13px}.foot{gap:10px;margin-top:10px;font-size:13px;color:var(--soft)}.foot p{flex:1 1 280px}
+.line{margin:20px 0 12px;border-top:1px solid var(--line);padding-top:18px}.song{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:20px;margin:19px 0;align-items:center}
+.badges{gap:7px}.badges span{background:var(--paper);color:var(--soft);font-size:12px;padding:2px 7px;border-radius:5px}
+.values{display:grid;grid-template-columns:auto 1fr;gap:5px 12px;font-size:13px}.values b{text-align:right}
+.nav{display:flex;gap:6px}.nav button{padding:5px 11px}
+#query{width:min(100%,280px)}.controls{display:flex;gap:8px;flex-wrap:wrap}#choose{flex:1;min-width:140px}
+input[type=range]{padding:0;flex:1;min-width:70px;margin:0 6px;accent-color:var(--ai)}
+.table-wrap{overflow:auto;margin-top:12px}table{width:100%;font-size:13px;text-align:right;border-collapse:collapse;white-space:nowrap}td,th{border-bottom:1px solid var(--line);padding:10px}th{color:var(--soft);font-weight:500}td:first-child,th:first-child,td:last-child,th:last-child{text-align:left}td button{display:block;border:0;padding:0;background:none;color:var(--ai);text-align:left;white-space:normal;min-width:160px}td button:hover{text-decoration:underline}tr.active{background:var(--band)}
+details{margin:20px 0}summary{font-weight:600}details p{margin:9px 0;color:var(--soft)}
+footer{border-top:1px solid var(--line);padding-top:16px;font-size:12px;overflow-wrap:anywhere}a{color:var(--ai);text-underline-offset:3px}
+@media(max-width:660px){main{padding-top:16px}.stats{grid-template-columns:repeat(2,1fr);gap:8px}.song{grid-template-columns:1fr;gap:12px}.brand{font-size:11px}.legend{gap:7px 12px}input,select{font-size:16px}#query,#choose{width:100%;flex:1 1 100%}.tabs button{padding:6px 7px}#detail{height:235px}header{gap:5px}.readout b{width:100%}.foot p{flex-basis:100%}}
+@media print{body{background:white}main{padding:0}.section{break-inside:avoid}.controls,.tabs,.nav,input,select{display:none}#catalog{break-before:page}}
+</style>
+</head>
+<body><main>
+<header><span class="brand"><svg viewBox="0 0 40 23" aria-hidden="true"><g fill="none" stroke-width="3"><circle cx="12" cy="11.5" r="9" stroke="var(--ai)"/><circle cx="28" cy="11.5" r="9" stroke="var(--v2)"/></g></svg>RTLINK &nbsp;×&nbsp; OURTAIKO V2</span><small>曲库快照 &nbsp; 2026.12.27 &nbsp; / &nbsp; 鬼 · 里</small></header>
+<div class="hero"><h1>同一张谱，两套难度排序</h1><p id="intro"></p></div>
+<section class="section" aria-labelledby="first">
+  <div class="bar">
+    <h2 id="first">全曲库偏离曲线</h2>
+    <div class="controls">
+      <select id="cohort" aria-label="谱面范围"><option value="all">全部可比谱面</option><option value="previous">原有 AI</option><option value="added">补充 AI</option><option value="cn">国服在架</option><option value="solo">排除双打</option><option value="oni">只看鬼谱</option><option value="ura">只看里谱</option><option value="8">只看 ★8</option><option value="9">只看 ★9</option><option value="10">只看 ★10</option></select>
+      <select id="metric" aria-label="比较指标"><option value="-1">AI 定数与 V2 主定数</option><option value="40">85% 精度 Rating</option><option value="60">90% 精度 Rating</option><option value="80">95% 精度 Rating</option><option value="92">98% 精度 Rating</option><option value="96">99% 精度 Rating</option><option value="100">100% 精度 Rating</option></select>
+    </div>
+  </div>
+  <div class="stats" aria-live="polite">
+    <div><span>图中谱面</span><b id="count"></b></div>
+    <div><span>绝对偏差中位数</span><b id="median"></b><small> 个百分位</small></div>
+    <div><span>偏差在 ±10 以内</span><b class="ai" id="inside"></b></div>
+    <div><span>绝对偏差超过 20</span><b class="v2" id="outside"></b><small> 张</small></div>
+  </div>
+  <div class="bar">
+    <div class="legend"><span class="ai">＋ AI 排得更高</span><span class="v2">− V2 排得更高</span><span><i class="region"></i>±10 个百分位</span></div>
+    <div class="tabs" id="order"><button data-value="delta" aria-pressed="true">按偏差</button><button data-value="ai" aria-pressed="false">按 AI 难度</button><button data-value="id" aria-pressed="false">按曲目 ID</button></div>
+  </div>
+  <canvas id="overview" role="img" aria-label="横轴为当前排序的谱面序号，纵轴为 AI 百分位减 V2 百分位"></canvas>
+  <div class="readout" id="hover"></div>
+  <div class="foot"><p>横轴每个位置对应一张谱。移动查看，点选后可在下方逐谱比较。筛选保留全库百分位。</p><div class="nav"><button id="prev">上一张</button><button id="next">下一张</button></div></div>
+  <p id="within" class="muted"></p>
+</section>
+<section class="section" aria-labelledby="second">
+  <div class="bar"><h2 id="second">单谱随精度的变化</h2><small>75% – 100% &nbsp; · &nbsp; 每 0.25% 一个点</small></div>
+  <div class="controls line"><input id="query" type="search" placeholder="搜索中日曲名或 ID" aria-label="搜索谱面"><select id="choose" aria-label="选中谱面"></select></div>
+  <div class="song" aria-live="polite">
+    <div><h3 id="song"></h3><div class="badges" id="tags"></div></div>
+    <div class="values" id="numbers"></div>
+  </div>
+  <p id="reason" class="muted"></p>
+  <div id="curves">
+    <div class="bar">
+      <div class="legend" id="legend"></div>
+      <div class="tabs" id="mode"><button data-value="all" aria-pressed="true">全部偏离</button><button data-value="one" aria-pressed="false">单谱偏离</button><button data-value="score" aria-pressed="false">两套 Rating</button></div>
+    </div>
+    <canvas id="detail" role="img" aria-label="单曲在不同精度下的排名百分位差或两套单曲评分"></canvas>
+    <div class="readout" id="scores"></div>
+    <div class="foot"><label for="accuracy">精度 <b id="acc"></b></label><input id="accuracy" type="range" min="0" max="100" value="80"><span>100%</span></div>
+    <div class="foot"><p id="explanation"></p></div>
+  </div>
+</section>
+<section class="section" id="catalog">
+  <div class="bar"><h2>逐谱明细</h2><select id="listFilter" aria-label="明细范围"><option value="matched">图中谱面 · 按绝对偏差降序</option><option value="missing">未配对 · 查看缺项原因</option><option value="everything">全部目录 · 按 ID</option></select></div>
+  <div class="table-wrap"><table><thead><tr><th>曲名</th><th>ID</th><th>谱面</th><th>AI 连续</th><th>V2 主定数</th><th id="gapLabel">偏差</th><th>来源或缺项</th></tr></thead><tbody id="entries"></tbody></table></div>
+  <div class="foot"><span id="page"></span><div class="nav"><button id="back">上一页</button><button id="forward">下一页</button></div></div>
+</section>
+<details><summary>统计口径与数据来源</summary>
+  <p id="coverage"></p>
+  <p>用相同的曲目 ID、难度和音符数配对。鬼与里分开计数，保留在不同游戏 ID 下发行的版本。缺少有效谱面、缺少 AI 定数、音符数冲突或 V2 排除的谱面均不参与排序。</p>
+  <p>两套定数的数值范围不同。先分别从低到高排名，同分取平均名次，再计算（AI 名次 − V2 名次）÷（可比谱面数 − 1）× 100。±10 是读图参照。正值表示 AI 把谱面排得更难，不能据此认定哪一方错误。</p>
+  <p>主图默认比较 AI 连续预测与 V2 主定数。切换精度后，比较同一精度下的单曲 Rating 排名。R2 先就近落档，以定数封顶。V2 在 90% 及以下用子定数 1，到 95% 过渡至主定数，到 100% 过渡至子定数 2。曲线统一输入精度，未模拟玩家的判定、连打、重复曲去重或 Best 20。</p>
+  <p>旧 AI 特征原样保留。新增谱面用独立训练的补充模型，训练标签来自旧版 V1，未引入 V2 数据。历史双打可在范围菜单里排除。缺项保留在目录中。</p>
+</details>
+<footer><a id="source" rel="noreferrer">OurTaiko 定数快照来源</a> &nbsp; / &nbsp; <a id="algorithm" rel="noreferrer">V2 单曲公式</a> &nbsp; / &nbsp; <a href="https://viewer.sakura-bot.cn/api/content/songs" rel="noreferrer">国服目录</a><div id="hash"></div></footer>
+</main>
+<script type="application/json" id="payload">__REPORT__</script>
+<script>
+"use strict";
+const el=id=>document.getElementById(id), put=(id,value)=>el(id).textContent=value;
+const data=JSON.parse(el("payload").textContent), all=data.rows, valid=all.filter(r=>!r.reason), summary=data.summary;
+const fmt=(n,d=2)=>n==null?"—":n.toFixed(d), sign=n=>n==null?"—":(n>0?"+":"")+fmt(n), num=n=>n.toLocaleString("en-US");
+const level=r=>r.level===4?"鬼":"里", key=r=>r.id+"|"+r.level, name=r=>r.title+" · "+level(r);
+const pct=i=>fmt(75+i/4,2).replace(/\.00$/,"")+"%", value=r=>metric<0?r.delta:r.gap?.[metric];
+const ai=r=>data.ratings[r.legal.toFixed(1)];
+const filters={all:()=>true,previous:r=>!r.added,added:r=>r.added,cn:r=>r.cn,solo:r=>!r.title.includes("双打"),oni:r=>r.level===4,ura:r=>r.level===5};
+for(const s of [8,9,10])filters[s]=r=>r.stars===s;
+const count=summary.all.charts;
+el("intro").innerHTML=num(summary.all.songs)+" 首曲目、"+num(count)+" 张谱面可比。AI 连续定数与 V2 主定数的排序相关系数为 <strong>"+fmt(summary.all.spearman,3)+"</strong>，满精度单曲 Rating 排序相关系数为 <strong>"+fmt(summary.samples["100"].spearman,3)+"</strong>。";
+put("coverage","目录共 "+num(summary.songs)+" 个曲目 ID，"+num(summary.total)+" 张鬼、里谱。AI 覆盖 "+num(summary.ai)+" 张，V2 提供 "+num(summary.v2)+" 条记录，其中 "+num(count)+" 张可比，"+num(summary.total-count)+" 张未配对。");
+el("source").href=data.source;el("algorithm").href=data.algorithm;put("hash","V2 数据 SHA-256 · "+data.sourceSha256);
+let metric=-1, order="delta", mode="all", selected=valid.find(r=>r.id===1465&&r.level===4)||valid[0];
+let group=[], preview=null, at=80, page=0, matches=[], tableRows=[], overview, detail, backdrop;
+const cohort=()=>filters[el("cohort").value], idOrder=(a,b)=>a.id-b.id||a.level-b.level;
+function make(tag,content,cls=""){const item=document.createElement(tag);item.textContent=content;item.className=cls;return item}
+function tab(id,action){
+  const group=el(id);group.onclick=e=>{
+    if(!e.target.dataset.value)return;
+    for(const b of group.children)b.setAttribute("aria-pressed",b===e.target);
+    action(e.target.dataset.value);
+  };
+}
+function canvas(id){
+  const node=el(id), ctx=node.getContext("2d"), scale=window.devicePixelRatio||1;
+  const w=node.clientWidth,h=node.clientHeight;
+  node.width=Math.round(w*scale);node.height=Math.round(h*scale);ctx.scale(scale,scale);
+  const styles=getComputedStyle(document.documentElement);
+  const colors=Object.fromEntries(["ink","soft","line","ai","v2","band","panel","trace","focus"].map(n=>[n,styles.getPropertyValue("--"+n).trim()]));
+  return {node,ctx,w,h,colors,scale};
+}
+function line(c,pts,color,width=1,dash=[]){
+  c.beginPath();c.setLineDash(dash);c.strokeStyle=color;c.lineWidth=width;
+  pts.forEach(([x,y],i)=>i?c.lineTo(x,y):c.moveTo(x,y));c.stroke();c.setLineDash([]);
+}
+function label(c,str,x,y,color,align="center"){
+  c.fillStyle=color;c.font="12px system-ui,sans-serif";c.textAlign=align;c.textBaseline="middle";c.fillText(str,x,y);
+}
+function point(c,x,y,color,panel,r=4){
+  c.fillStyle=panel;c.beginPath();c.arc(x,y,r+2,0,Math.PI*2);c.fill();
+  c.fillStyle=color;c.beginPath();c.arc(x,y,r,0,Math.PI*2);c.fill();
+}
+function grid(surface,n,low,high,tick,isMain,isScore){
+  const {ctx:c,w,h,colors:t}=surface, left=39, right=w-23, top=31, bottom=h-30;
+  const x=i=>left+(right-left)*i/(n-1), y=v=>top+(bottom-top)*(high-v)/(high-low);
+  if(!isScore){c.fillStyle=t.band;c.fillRect(left,y(10),right-left,y(-10)-y(10))}
+  label(c,isScore?"单曲 Rating":"排名差 · 百分位",left,11,t.soft,"left");
+  for(let v=Math.ceil(low/tick)*tick;v<=high;v+=tick){
+    line(c,[[left,y(v)],[right,y(v)]],v===0?t.soft:t.line,v===0?1.15:1);
+    label(c,(v>0&&!isScore?"+":"")+v,left-8,y(v),t.soft,"right");
+  }
+  if(!isScore)for(let v of [-10,10])line(c,[[left,y(v)],[right,y(v)]],t.ai,.7,[3,4]);
+  const ticks=isMain?(w<500?[0,.5,1]:[0,.2,.4,.6,.8,1]).map(v=>Math.round((n-1)*v)):(w<500?[0,40,80,100]:[0,20,40,60,80,100]);
+  for(const i of ticks)label(c,isMain?num(i+1):pct(i),x(i),bottom+18,t.soft);
+  return Object.assign(surface,{x,y,left,right,top,bottom,n});
+}
+function fraction(e,g){
+  const pos=e.clientX-g.node.getBoundingClientRect().left;
+  return Math.max(0,Math.min(g.n-1,Math.round((pos-g.left)/(g.right-g.left)*(g.n-1))));
+}
+function drawMain(){
+  const ys=group.map(value), lo=Math.min(-20,Math.floor((Math.min(...ys)-2)/10)*10),hi=Math.max(20,Math.ceil((Math.max(...ys)+2)/10)*10);
+  const g=overview=grid(canvas("overview"),group.length,lo,hi,hi-lo>100?20:10,true,false);
+  const {ctx:c,colors:t,x,y}=g;
+  const trace=ys.map((v,i)=>[x(i),y(v)]), gradient=c.createLinearGradient(0,y(0)-.4,0,y(0)+.4);
+  gradient.addColorStop(0,t.ai);gradient.addColorStop(1,t.v2);
+  line(c,trace,gradient,order==="delta"?2.4:1.1);
+  if(order==="delta"){
+    for(const i of [0,ys.length-1]){
+      const pos=i!==0;
+      point(c,x(i),y(ys[i]),pos?t.ai:t.v2,t.panel,3.2);
+      label(c,sign(ys[i]),x(i)+(pos?-10:10),y(ys[i])+(pos?-7:7),pos?t.ai:t.v2,pos?"right":"left");
+    }
+  }
+  const r=preview||selected, i=group.indexOf(r);
+  if(i>=0){
+    line(c,[[x(i),g.top],[x(i),g.bottom]],t.soft,1,[3,3]);
+    point(c,x(i),y(value(r)),t.focus,t.panel,4.5);
+  }
+  const hud=el("hover");hud.replaceChildren();
+  if(i<0){hud.append(make("span","选中谱面未配对，未计入曲线。"));return}
+  hud.append(make("b",name(r)),make("span","#"+r.id+"　序号 "+num(i+1)),make("span",metric<0?"AI "+fmt(r.rankAI)+"　V2 "+fmt(r.rankV2):pct(metric)+"　R2 "+fmt(ai(r)[metric],3)+"　V2 "+fmt(r.v2[metric],3)),make("b",sign(value(r))+" 个百分位",value(r)>=0?"ai":"v2"));
+}
+function drawDetail(rebuild=true){
+  const r=selected;if(r.reason)return;
+  const score=mode==="score";
+  if(rebuild){
+    const maxGap=mode==="one"?Math.max(...r.gap.map(Math.abs)):group.reduce((m,row)=>Math.max(m,...row.gap.map(Math.abs)),0);
+    const limit=Math.max(20,Math.ceil((maxGap+2)/10)*10);
+    detail=grid(canvas("detail"),101,score?0:-limit,score?16:limit,score?4:limit>60?20:10,false,score);
+    const {ctx:c,colors:t,x,y}=detail;
+    if(mode==="all")for(const row of group)line(c,row.gap.map((v,i)=>[x(i),y(v)]),t.trace,1);
+    for(const j of [60,80])line(c,[[x(j),detail.top],[x(j),detail.bottom]],t.soft,.7,[3,4]);
+    const paths=score?[ai(r),r.v2]:[r.gap];
+    paths.forEach((s,k)=>line(c,s.map((v,i)=>[x(i),y(v)]),score?(k?t.v2:t.ai):t.focus,2.5,k?[6,3]:[]));
+    backdrop=document.createElement("canvas");backdrop.width=detail.node.width;backdrop.height=detail.node.height;
+    backdrop.getContext("2d").drawImage(detail.node,0,0);
+    const legend=el("legend");legend.replaceChildren();
+    if(score)legend.innerHTML='<span class="ai"><i class="swatch"></i>AI R2</span><span class="v2"><i class="swatch"></i>OurTaiko V2</span>';
+    else legend.append(make("b","实线 · 当前谱面"),make("span",mode==="all"?"浅色 · "+num(group.length)+" 张谱面":"AI 排名百分位 − V2 排名百分位"));
+    put("explanation",score?"两条线显示各自的原始单曲 Rating。两套量表不同，排名差见上方读数。":"每个精度分别重排名次。曲线从正变负，表示该谱面在 AI 中的排名从高于 V2 变为低于 V2。");
+  }
+  const {ctx:c,colors:t,x,y,w,h}=detail;
+  c.clearRect(0,0,w,h);c.drawImage(backdrop,0,0,w,h);
+  line(c,[[x(at),detail.top],[x(at),detail.bottom]],t.ink,1);
+  const a=ai(r)[at],b=r.v2[at];
+  if(score){point(c,x(at),y(a),t.ai,t.panel);point(c,x(at),y(b),t.v2,t.panel)}
+  else point(c,x(at),y(r.gap[at]),t.focus,t.panel);
+  put("acc",pct(at));el("accuracy").value=at;
+  el("scores").replaceChildren(make("b",pct(at)+" 精度"),make("span","AI R2　"+fmt(a,3),"ai"),make("span","V2　"+fmt(b,3),"v2"),make("b","排名差　"+sign(r.gap[at])));
+}
+function describe(){
+  const r=selected;
+  put("song",name(r));
+  el("tags").replaceChildren(...["ID "+r.id,"★"+(r.stars||"—"),(r.notes||"—")+" 音符",r.cn?"国服在架":"非国服在架",r.raw==null?"AI 待核验":r.added?"补充 AI":"原有 AI"].map(s=>make("span",s)));
+  const pairs=[["AI 连续 → 落档",fmt(r.raw,4)+" → "+fmt(r.legal,1)],["V2 子 1 / 主 / 子 2",r.constants?r.constants.map(v=>fmt(v,3)).join(" / "):"—"],["定数排名差",sign(r.delta)]];
+  el("numbers").replaceChildren(...pairs.flatMap(([k,v])=>[make("span",k,"muted"),make("b",v)]));
+  el("curves").hidden=!!r.reason;
+  put("reason",r.reason?"未配对　"+r.reason+"。本地音符 "+(r.notes??"—")+"，V2 音符 "+(r.vNotes??"—")+"。":"");
+  const idx=group.indexOf(r);
+  el("prev").disabled=idx<=0;el("next").disabled=idx===group.length-1;
+  drawMain();drawDetail();
+}
+function lookup(){
+  const q=el("query").value.trim().normalize("NFKC").toLowerCase(), list=el("choose");
+  matches=all.filter(r=>!q||String(r.id)===q||[r.title,r.jp].some(v=>v&&v.normalize("NFKC").toLowerCase().includes(q)));
+  matches.sort((a,b)=>Number(String(b.id)===q)-Number(String(a.id)===q)||idOrder(a,b));
+  list.replaceChildren(...matches.map(r=>new Option("#"+r.id+"  "+name(r)+(r.reason?"　· 未配对":""),key(r))));
+  if(!matches.length)list.add(new Option("没有找到谱面",""));
+  list.disabled=!matches.length;
+  if(matches.includes(selected))list.value=key(selected);
+  else if(matches.length)select(matches[0],false);
+}
+function select(r,reset=true){
+  if(!r)return;
+  selected=r;preview=null;
+  if(!r.reason&&!group.includes(r)){el("cohort").value="all";refresh()}
+  if(reset&&!matches.includes(r)){el("query").value="";lookup()}
+  el("choose").value=key(r);describe();table();
+}
+function table(){
+  const filter=el("listFilter").value;
+  tableRows=filter==="matched"?[...group].sort((a,b)=>Math.abs(value(b))-Math.abs(value(a))):all.filter(r=>filter==="everything"||r.reason).sort(idOrder);
+  const size=12, pages=Math.ceil(tableRows.length/size);
+  page=Math.min(pages-1,Math.max(0,page));
+  put("gapLabel",metric<0?"定数排名差":pct(metric)+" 排名差");
+  const body=el("entries");body.replaceChildren();
+  for(const r of tableRows.slice(page*size,(page+1)*size)){
+    const tr=make("tr","","");if(selected===r)tr.className="active";
+    const cell=make("td",""),btn=make("button",r.title);cell.append(btn);
+    btn.onclick=()=>{select(r);el("second").scrollIntoView({block:"start"})};
+    tr.append(cell,make("td",r.id),make("td",level(r)),make("td",fmt(r.raw,4)),make("td",fmt(r.constants?.[1],4)),make("td",sign(value(r)),r.reason?"muted":value(r)>=0?"ai":"v2"),make("td",r.reason||(r.added?"补充 AI":"原有 AI")));
+    body.append(tr);
+  }
+  put("page","共 "+num(tableRows.length)+" 张　·　第 "+(page+1)+" / "+pages+" 页");
+  el("back").disabled=page===0;el("forward").disabled=page===pages-1;
+}
+function refresh(){
+  metric=Number(el("metric").value);preview=null;
+  group=valid.filter(cohort());
+  const scope=el("cohort").value, stats=summary.stars[scope]||summary[scope==="solo"?"single":scope];
+  put("within",metric>=0||!stats?"":scope==="all"?"两边最难的 100 张谱面中，重合 "+summary.top100Overlap+" 张。":"仅在筛选组内重新排名，定数排序相关系数为 "+fmt(stats.spearman,3)+"。");
+  group.sort((a,b)=>(order==="delta"?value(a)-value(b):order==="ai"?a.raw-b.raw:0)||idOrder(a,b));
+  const dist=group.map(r=>Math.abs(value(r))).sort((a,b)=>a-b),n=dist.length;
+  put("count",num(n));put("median",fmt((dist[Math.floor(n/2)]+dist[Math.floor((n-1)/2)])/2));
+  put("inside",fmt(100*dist.filter(v=>v<=10).length/n,1)+"%");put("outside",num(dist.filter(v=>v>20).length));
+  if(!group.includes(selected)){selected=group[0];el("query").value="";lookup()}
+  page=0;describe();table();
+}
+el("cohort").onchange=refresh;
+el("metric").onchange=()=>{if(+el("metric").value>=0)at=+el("metric").value;refresh()};
+tab("order",s=>{order=s;refresh()});tab("mode",s=>{mode=s;drawDetail()});
+el("query").oninput=lookup;el("choose").onchange=e=>select(matches.find(r=>key(r)===e.target.value));
+el("prev").onclick=()=>select(group[group.indexOf(selected)-1]);el("next").onclick=()=>select(group[group.indexOf(selected)+1]);
+el("overview").onpointermove=e=>{if(e.pointerType==="mouse"){preview=group[fraction(e,overview)];drawMain()}};
+el("overview").onpointerleave=()=>{preview=null;drawMain()};
+el("overview").onclick=e=>select(group[fraction(e,overview)]);
+el("accuracy").oninput=e=>{at=+e.target.value;drawDetail(false)};
+el("detail").onpointerdown=e=>{at=fraction(e,detail);drawDetail(false)};
+el("detail").onpointermove=e=>{if(e.buttons===1){at=fraction(e,detail);drawDetail(false)}};
+el("listFilter").onchange=()=>{page=0;table()};el("back").onclick=()=>{page--;table()};el("forward").onclick=()=>{page++;table()};
+lookup();refresh();
+const redraw=()=>{drawMain();drawDetail()};
+new ResizeObserver(redraw).observe(el("overview"));
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change",redraw);
+</script></body></html>

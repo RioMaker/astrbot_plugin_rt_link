@@ -30,7 +30,7 @@ import urllib.request
 from pathlib import Path
 
 SCHEMA_VERSION = 2
-DATA_VERSION = "2026-09-19.1"
+DATA_VERSION = "2026-12-27.1"
 
 WIKI_BASE = "https://wikiwiki.jp/taiko-fumen/"
 WIKI_PAGES = [
@@ -213,9 +213,14 @@ def match(entries: list[dict], index: dict[str, set[tuple[int, int]]]) -> tuple[
         }
         if entry.get("speed"):
             record["speed"] = entry["speed"]
-        if entry["top_hi"] is not None and entry["top_hi"] != entry["top_lo"]:
+        # Footnote numbers can be the last numbers in these cells.
+        if (
+            entry["rolls_hi"] is not None and entry["rolls_lo"] is not None
+            and entry["rolls_hi"] > entry["rolls_lo"]
+            and entry["top_hi"] == entry["ceiling"] + 100 * entry["rolls_hi"]
+            and entry["top_hi"] > entry["top_lo"]
+        ):
             record["topMax"] = entry["top_hi"]
-        if entry["rolls_hi"] is not None and entry["rolls_hi"] != entry["rolls_lo"]:
             record["rollsMax"] = entry["rolls_hi"]
         if entry["kind"]:
             record["kind"] = entry["kind"]

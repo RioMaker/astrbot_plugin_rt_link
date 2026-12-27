@@ -102,7 +102,7 @@ def test_every_name_and_collision_is_audited(data):
     assert report["summary"]["currentCnSongs"] == 1131
     assert len(report["conflicts"]) == report["summary"]["collisionKeys"]
     assert all(c["decision"] for c in report["conflicts"])
-    assert len(report["excludedSourceEntries"]) == 143
+    assert len(report["excludedSourceEntries"]) == 1540
     assert not any(int(sid) >= 100000 for sid in data[1]["song_index"])
     assert normalize(" ") == ""
     assert "%" not in normalize("+♂")

@@ -63,6 +63,8 @@ def test_pending_charts_are_never_filled_and_reference_versions_stay_separate():
     added = {
         (r["id"], r["level"]) for r in REVIEW["charts"] if r["status"] == "verified"
     }
+    supplement = json.loads((ROOT / "scripts/data/rating_supplement.json").read_bytes())
+    added.update((r["id"], r["level"]) for r in supplement["charts"])
     preserved = [
         [sid, level, chart["feature"]]
         for (sid, level), chart in sorted(charts.items())
@@ -73,7 +75,7 @@ def test_pending_charts_are_never_filled_and_reference_versions_stay_separate():
     assert hashlib.sha256(encoded).hexdigest() == REVIEW["baselineFeaturesSha256"]
     from service import CATALOG_VERSION
 
-    assert "+cn-2026-10-16.1" in CATALOG_VERSION
+    assert "+cn-2026-12-27.1" in CATALOG_VERSION
     assert CATALOG_VERSION.endswith("+2026-10-16-branches-v1")
     assert Counter(r["status"] for r in REVIEW["charts"]) == {
         "verified": 86,
@@ -82,7 +84,7 @@ def test_pending_charts_are_never_filled_and_reference_versions_stay_separate():
         "missing-tja": 2,
     }
     for row in REVIEW["charts"]:
-        if row["status"] != "verified":
+        if row["status"] != "verified" and (row["id"], row["level"]) != (1501, 4):
             assert not charts.get((row["id"], row["level"]), {}).get("feature")
     audit = json.loads(
         (ROOT / "docs/cn-constant-backfill-2026-10-16.json").read_bytes()
@@ -93,7 +95,8 @@ def test_pending_charts_are_never_filled_and_reference_versions_stay_separate():
             assert charts[row["id"], row["level"]]["public"] is None
             assert row["retiredReference"]["totalNotes"] != row["totalNotes"]
     assert charts[1501, 5]["totalNotes"] == 999
-    assert (1501, 4) not in charts and (1500, 4) not in charts
+    assert charts[1501, 4]["totalNotes"] == 762
+    assert charts[1501, 4]["feature"] and (1500, 4) not in charts
 
 
 def test_dated_cn_corrections_survive_rebuild_and_keep_previous_names():
@@ -120,7 +123,7 @@ def test_dated_cn_corrections_survive_rebuild_and_keep_previous_names():
             for level, meta in song["levels"].items()
             if level in ("4", "5")
         )
-        == 1398
+        == 1396
     )
 
 
@@ -140,7 +143,7 @@ def test_actual_bundled_library_installs_and_resolves_every_added_chart(tmp_path
         executor = QueryExecutor(registry, library, installer)
         for action, args in EXAMPLES.items():
             response = await executor.run({"id": action, "args": args})
-            result, = response["results"]
+            (result,) = response["results"]
             assert result["status"] == "ok" and result["items"], result
             assert result["buildId"] == installer.spec["buildId"]
             if action == "near_difficulty":
@@ -167,4 +170,4 @@ def test_actual_bundled_library_installs_and_resolves_every_added_chart(tmp_path
     profiles = json.loads(
         gzip.decompress((RESOURCE / "profile_configurations.v1.json.gz").read_bytes())
     )
-    assert len(profiles["profiles"]) == 1413
+    assert len(profiles["profiles"]) == 1759

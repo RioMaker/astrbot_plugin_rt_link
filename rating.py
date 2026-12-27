@@ -39,7 +39,8 @@ CONSTANT_TO_X = [
 ]
 CONSTANT_TO_X_DICT = dict(CONSTANT_TO_X)
 MAX_PLAYER_RATING = max(CONSTANT_TO_X_DICT)
-RATING_ALGORITHM_VERSION = "taiko-signal-rhythm-v2-r2-weighted-best20-v1"
+# New eligible charts can change Best 20 without any player progress.
+RATING_ALGORITHM_VERSION = "taiko-signal-rhythm-v2-r2-weighted-best20-v1+20261227"
 TOTAL_RT_DIGITS = 5  # Precision retained for snapshots, deltas and ranking.
 
 # OurTaiko-v1 参考维度

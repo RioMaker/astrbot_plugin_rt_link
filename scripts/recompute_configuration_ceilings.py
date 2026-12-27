@@ -62,7 +62,6 @@ def rebuild(output):
     }
     for cell in payload["cells"]:
         cell["ceiling"] = full.get(cell["key"], {}).get("score")
-    payload["version"] = "bpm7-2026-10-26-cap-v1"
     payload["algorithmVersion"] = CONFIGURATION_ALGORITHM
     compressed = gzip.compress(
         json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),

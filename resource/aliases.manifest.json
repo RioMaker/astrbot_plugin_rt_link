@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "dataVersion": "2026-10-16.1",
-  "catalogCharts": 1421,
-  "identityCharts": 1849,
-  "songCount": 1524,
-  "aliasEntries": 6978,
-  "averageNamesPerChart": 3.77,
-  "ambiguousKeys": 64,
+  "dataVersion": "2026-12-27.1",
+  "catalogCharts": 1765,
+  "identityCharts": 1873,
+  "songCount": 1541,
+  "aliasEntries": 7092,
+  "averageNamesPerChart": 3.79,
+  "ambiguousKeys": 66,
   "ambiguousSamples": {
     "braveswordbraversoul": [
       "1222",
@@ -19,6 +19,11 @@
     "manywowbang": [
       "109",
       "1239"
+    ],
+    "どらごんぼるひろず": [
+      "115",
+      "116",
+      "542"
     ],
     "famireswars": [
       "1259",
@@ -44,10 +49,6 @@
     "kagekiyo": [
       "1223",
       "156"
-    ],
-    "hurtlingboys": [
-      "1478",
-      "186"
     ]
   },
   "ambiguities": {
@@ -62,6 +63,11 @@
     "manywowbang": [
       "109",
       "1239"
+    ],
+    "どらごんぼるひろず": [
+      "115",
+      "116",
+      "542"
     ],
     "famireswars": [
       "1259",
@@ -104,6 +110,14 @@
       "1266",
       "191"
     ],
+    "morinokumasan": [
+      "235",
+      "902"
+    ],
+    "もりのくまさん": [
+      "235",
+      "902"
+    ],
     "北埼玉": [
       "252",
       "338"
@@ -115,6 +129,14 @@
     "kitasaitama": [
       "252",
       "338"
+    ],
+    "extrememgg": [
+      "271",
+      "904"
+    ],
+    "みゅじっくりぼるば": [
+      "272",
+      "903"
     ],
     "春游": [
       "1224",
@@ -204,6 +226,10 @@
       "1260",
       "750"
     ],
+    "wewillrockyou": [
+      "825",
+      "901"
+    ],
     "古典乐组曲": [
       "1449",
       "888"
@@ -287,26 +313,9 @@
       "1451",
       "1452"
     ],
-    "どらごんぼるひろず": [
-      "115",
-      "116",
-      "542"
-    ],
-    "morinokumasan": [
-      "235",
-      "902"
-    ],
-    "もりのくまさん": [
-      "235",
-      "902"
-    ],
-    "extrememgg": [
-      "271",
-      "904"
-    ],
-    "みゅじっくりぼるば": [
-      "272",
-      "903"
+    "もんすたすとらいくめどれ": [
+      "1537",
+      "1538"
     ],
     "ぽけっともんすたxy": [
       "329",
@@ -314,13 +323,13 @@
     ]
   },
   "sources": {
-    "charts": 1421,
-    "romaji": 1599,
+    "charts": 1765,
+    "romaji": 1602,
     "danTitles": 3,
     "curated": 380,
     "missingCurated": [],
     "currentCnSongs": 1131
   },
-  "compressedBytes": 120916,
-  "rawBytes": 960728
+  "compressedBytes": 123720,
+  "rawBytes": 981565
 }

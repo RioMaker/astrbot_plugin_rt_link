@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from song_alias import normalize  # noqa: E402
 
 SCHEMA_VERSION = 1
-DATA_VERSION = "2026-10-16.1"
+DATA_VERSION = "2026-12-27.1"
 
 BRACKET_RE = re.compile(r"[（(【\[［][^）)】\]］]*[）)】\]］]")
 SPLIT_RE = re.compile(r"[～〜~]| - |－")
@@ -143,7 +143,7 @@ def main() -> int:
             item["aliases"] = list(dict.fromkeys(name for name in [*source["names"], *old] if name not in canonical))
             item["name_sources"] = {name: list(tags) for name, tags in source["names"].items()}
             item["metadata"] = {**meta, "genre": source["genre"], "cnStatus": source["cnStatus"],
-                                "rated": (int(song_no), int(level)) in catalog}
+                                "rated": bool(catalog.get((int(song_no), int(level)), {}).get("feature"))}
 
     # 1) ESE TJA 的罗马字 / 英文曲名
     if args.ese_root and args.mapping:

@@ -1,6 +1,6 @@
 # R2：固定定数封顶的非线性玩家 Rating
 
-单谱 R2 自 v0.18.0 启用。v0.23.13 起，综合 RT 使用 `taiko-signal-rhythm-v2-r2-weighted-best20-v1`。
+单谱 R2 自 v0.18.0 启用。v0.23.13 起，综合 RT 使用 `taiko-signal-rhythm-v2-r2-weighted-best20-v1`。v0.23.26 扩充评级谱面，缓存版本追加 `+20261227`，单谱公式与 Best 20 权重保持不变。详见[曲库更新与 V2 对照](ourtaiko-v2-2026-12-27.md)。
 
 ## 规则与公式
 
@@ -22,7 +22,7 @@ R(C,A)  = max { R0(D,A) : D 为不大于 C 的合法定数 }
 ## 关联计算
 
 - AI 单谱 Rating 与由它计算的七维、节奏/配置处理评分同步更新。
-- 配置理论满分由内置已核验 BPM7 配置画像全良重算：1,413 张画像、116 个配置。只更新分母、算法版本和资源哈希，不改解析画像、TJA 指纹、物量及固定定数。脚本：`scripts/recompute_configuration_ceilings.py`。
+- 配置理论满分由内置已核验 BPM7 配置画像全良重算：1,759 张画像、116 个配置。只更新分母、算法版本和资源哈希，不改解析画像、TJA 指纹、物量及固定定数。脚本：`scripts/recompute_configuration_ceilings.py`。
 - 综合 RT 取各谱最佳可评级成绩，已知复制谱每组只占一个名额。将单谱 RT 从高到低排列，取前 20 名。每一名的 RT 乘以对应权重后求和，固定 20 个名额，缺项计 0。主 RT 量表上限为 11.6。
 - OurTaiko-v1 参考计算继续使用旧 `calc_reference_rating`，不把 AI 新曲线套入参考模型。
 

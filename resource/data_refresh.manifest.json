@@ -1,44 +1,73 @@
 {
   "schemaVersion": 1,
-  "dataVersion": "2026-10-16.1",
-  "runId": "cn-constant-backfill-20261016",
-  "baselineCommit": "f117b2298958758613bace996d6ff146ee9f5dad",
-  "baselineChartsSha256": "5c1011a3a9dc4bf3ea02b81f6806eff268c7969af852b56d0f9b86b3abf5c8d9",
+  "dataVersion": "2026-12-27.1",
+  "runId": "20261227-ai-v2-cfg1",
+  "baselineCommit": "09d3d25caa60acb6f5083c136b3b189ea94ddd4a",
+  "baselineChartsSha256": "4da033a2115c64295272fb10ddb9b772cc23d7eb31f9917d796e055745e9d99d",
   "primaryRating": {
     "modelId": "taiko-signal-rhythm-v2-2026-08-05",
     "retrained": false,
-    "existingFeaturesPreserved": 1327,
-    "addedFeatures": 86,
-    "modelWeightsSha256": "14aa800b2131398af90f80cef227567ebc6dc256f3fc050e22ebef3813e71f79"
+    "existingFeaturesPreserved": 1413,
+    "addedFeatures": 346,
+    "supplementModelId": "taiko-signal-rhythm-v2-2026-12-27-supplement",
+    "supplementModelSha256": "f6b780f6b7cb1187784a9f5165e3bfa66d973c74fe7941d73989a2459bf49efb"
   },
   "summary": {
-    "reviewed": 98,
-    "statuses": {
-      "verified": 86,
-      "deferred-p1-mapping": 4,
-      "deferred-double": 6,
-      "missing-tja": 2
-    },
+    "songs": 1541,
     "cnSongs": 1131,
-    "cnCharts": 1398,
-    "cnMissingAI": 12,
-    "retiredReferences": 0
+    "cnCharts": 1396,
+    "cnMissingAI": 11,
+    "ratedCharts": 1759,
+    "pending": {
+      "no-notes": 89,
+      "unverified": 8,
+      "p1-ambiguous": 4,
+      "double": 13
+    },
+    "v1": {
+      "same": 657,
+      "changed": 640,
+      "added": 175,
+      "differentTitle": 12,
+      "differentNotes": 1
+    },
+    "scoreRank": {
+      "baseline": 1345,
+      "confirmed": 1251,
+      "added": 316,
+      "unverified": 11,
+      "updated": 7,
+      "invalidLegacyRangesRemoved": 16,
+      "unconfirmedLegacy": 87,
+      "tables": {
+        "ポップス": 174,
+        "キッズ": 65,
+        "アニメ": 74,
+        "ボーカロイド™曲": 96,
+        "ゲームミュージック": 240,
+        "バラエティ": 103,
+        "ナムコオリジナル": 733,
+        "サヨナラ曲": 173
+      }
+    }
   },
   "reviews": [
+    "scripts/data/rating_supplement.json",
     "scripts/data/cn_constant_backfill.json",
     "scripts/data/cn_catalog_overrides.json",
-    "docs/cn-constant-backfill-2026-10-16.json"
+    "docs/ourtaiko-v2-2026-12-27.md"
   ],
   "resourcesSha256": {
-    "aliases.v1.json.gz": "427a897a4f2106d578707592f30ff4bd04d52da839ba34884033b22e08b66955",
-    "chart-library-20261014.zip": "9fd8a170c7519ca6742af41c3dd9b388f53e3ec33ee528bd3202ff482c191f05",
-    "charts.v1.json.gz": "4da033a2115c64295272fb10ddb9b772cc23d7eb31f9917d796e055745e9d99d",
+    "aliases.v1.json.gz": "0ae684efd408e8d43ac873a5b3e12e391388aebc740bc48271d5bdc4fbcfb13a",
+    "branch_profiles.v1.json.gz": "fff428b0b1d812650b8018988d06ea9032165492ac8daf5e0ea514f46970a09e",
+    "chart-library-20261014.zip": "ddfcdd621503d5888f2cff296f202de3c3bc66f7e4f658495568a00ac713ca99",
+    "charts.v1.json.gz": "3f556d60d6efb97a2cf07e4e21f411d33cd78113aeffc92e4f45df160cf943d4",
     "cn-tja-20261016.zip": "b4f1f087b1acc1192f641466ca77a21de8665b663d432054a8adaf909f02a471",
-    "dan_courses.v1.json.gz": "30dadfd2d02a038790953163301e9db7c79fb14027efce3e076137856687e8b6",
-    "profile_configurations.provenance.json.gz": "824382f430699b7cc53c438f20b4ffe520cc0da61ea408fe6580b443c0d3ce85",
-    "profile_configurations.v1.json.gz": "b233dd9638c397bac2a3bd910b26d4ae79fedd2c9144eadc7268265eccbeb08c",
-    "rolls.v1.json.gz": "8d34a000790571f8eb3c2cd02f671ef2a8c26836736c706a641597c4c0ff025e",
-    "score_rank.v1.json.gz": "b70e93f5467522fc056981401776d76346f098cf329bf84f5546041916bfbf90"
-  },
-  "liveValidation": "Offline model replay, packaged source and runtime tests only; no AstrBot/QQ deployment"
+    "dan_courses.v1.json.gz": "0697c148daf57ce3634cfc88351ebc35adc86a2ebbabe283c5c990c0dcd4affd",
+    "profile_configurations.provenance.json.gz": "c4f76dc05022d47ca44d38a2891206ee7cca2f3ac6440919141fc1a7c99d68ba",
+    "profile_configurations.v1.json.gz": "87250b8c6cf38f51cf4110d067a78f6f603d6f1e261adadf229aafe9e544f695",
+    "rolls.v1.json.gz": "33b8fac414358c3a13b70b12fb22930a2052430053b10c702bb9fa9b24217e7c",
+    "score_rank.v1.json.gz": "ab97723171bac831b8c348e0f3f8edf31ef04d292fcb9d5437897627bd06ed08",
+    "技神闇鬼.zip": "c7a21eb519af647a9431e0e36180d7cf084b0d4eeea7ea57351d46a2e4e338d4"
+  }
 }

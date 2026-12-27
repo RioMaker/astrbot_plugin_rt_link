@@ -75,7 +75,9 @@ def test_all_nine_real_branch_profiles_and_preserved_masters(charts):
         assert {k: loaded[k] for k in original} == original
     assert (
         hashlib.sha256((RESOURCE / "charts.v1.json.gz").read_bytes()).hexdigest()
-        == "4da033a2115c64295272fb10ddb9b772cc23d7eb31f9917d796e055745e9d99d"
+        == json.loads((RESOURCE / "branch_profiles.manifest.json").read_bytes())[
+            "chartsSha256"
+        ]
     )
 
 

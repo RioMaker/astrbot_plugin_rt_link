@@ -153,15 +153,7 @@ def predictions(bundle, rows):
 def backfill(baseline, model_root, proof, sources, directory):
     import joblib
     from ml.export_deploy import validate_model
-    from taiko_model import taiko_patterns
-    from taiko_model.parsers import get_parser
 
-    import rating
-    from profile_data import BANDS, bpm_band
-    from scripts.build_rolls import parse_tja as parse_rolls
-    from scripts.build_rolls import summarize_course
-
-    output = ROOT / "resource"
     baseline_bytes = baseline.read("resource/charts.v1.json.gz")
     if sha(baseline_bytes) != proof["baselineChartsSha256"]:
         raise ValueError("wrong baseline catalog")
@@ -190,6 +182,49 @@ def backfill(baseline, model_root, proof, sources, directory):
                 raise ValueError(f"baseline replay differs: {key}")
             checked += 1
     print(f"Replayed {checked} existing AI constants without differences", flush=True)
+    charts, audit = publish(baseline, sources, directory, bundle, before, proof, REVIEW)
+    write_json(
+        ROOT / "docs/cn-constant-backfill-2026-10-16.json",
+        {
+            "version": VERSION,
+            "retrained": False,
+            "model": proof["model"],
+            "baselineReplay": checked,
+            "oldFeaturesPreserved": all(
+                charts[k]["feature"] == v["feature"]
+                for k, v in before.items()
+                if v.get("feature")
+            ),
+            "added": audit,
+            "pending": [r for r in proof["charts"] if r["status"] != "verified"],
+        },
+    )
+    print(
+        f"Added {len(audit)} AI profiles; catalog now {len(charts)} charts", flush=True
+    )
+
+
+def publish(
+    baseline,
+    sources,
+    directory,
+    bundle,
+    before,
+    proof,
+    review_path,
+    update_references=None,
+):
+    """Append verified profiles and rebuild all resources bound to the chart hash."""
+    from taiko_model import taiko_patterns
+    from taiko_model.parsers import get_parser
+
+    import rating
+    from profile_data import BANDS, CONFIGURATION_ALGORITHM, bpm_band
+    from scripts.build_rolls import parse_tja as parse_rolls
+    from scripts.build_rolls import summarize_course
+
+    version = proof["version"]
+    output = ROOT / "resource"
     rows = [
         {
             "features": {
@@ -235,6 +270,9 @@ def backfill(baseline, model_root, proof, sources, directory):
             feature=feature,
         )
         audit.append(entry)
+
+    if update_references:
+        update_references(charts, identities)
 
     profiles = json.loads(
         gzip.decompress(baseline.read("resource/profile_configurations.v1.json.gz"))
@@ -320,14 +358,38 @@ def backfill(baseline, model_root, proof, sources, directory):
     manifest.update(
         chartCount=len(charts),
         **stats,
-        backfillVersion=VERSION,
-        source="frozen v2 model + scripts/data/cn_constant_backfill.json; existing AI features preserved",
+        backfillVersion=version,
+        source=proof.get(
+            "description",
+            "frozen v2 model + scripts/data/cn_constant_backfill.json; existing AI features preserved",
+        ),
     )
-    manifest["catalogVersion"] = manifest["modelId"] + "+cn-" + VERSION
+    manifest["catalogVersion"] = manifest["modelId"] + "+cn-" + version
+    if "supplementModelId" in proof:
+        manifest["supplementModelId"] = proof["supplementModelId"]
+        manifest["catalogVersion"] += "+" + manifest["branchProfilesVersion"]
+        branches = json.loads(
+            gzip.decompress(baseline.read("resource/branch_profiles.v1.json.gz"))
+        )
+        if branches["chartsSha256"] != proof["baselineChartsSha256"]:
+            raise ValueError("Mismatched branch baseline")
+        for branch in branches["charts"]:
+            key = branch["id"], branch["level"]
+            if any(before[key][k] != charts[key][k] for k in ("feature", "totalNotes")):
+                raise ValueError(f"Master chart changed: {key}")
+        branches["chartsSha256"] = stats["sha256"]
+        branch_stats = write_gz(output / "branch_profiles.v1.json.gz", branches)
+        branch_manifest = json.loads(
+            baseline.read("resource/branch_profiles.manifest.json")
+        )
+        branch_manifest.update(chartsSha256=stats["sha256"], **branch_stats)
+        write_json(output / "branch_profiles.manifest.json", branch_manifest)
+        manifest["branchProfilesSha256"] = branch_stats["sha256"]
     write_json(output / "charts.manifest.json", manifest)
-    config_version = "bpm7-2026-10-16-v1"
+    config_version = f"bpm7-{version.split('.')[0]}-v1"
     profiles.update(
         version=config_version,
+        algorithmVersion=CONFIGURATION_ALGORITHM,
         chartsSha256=stats["sha256"],
         profiles=[p for _, p in sorted(profile_map.items())],
         cells=cells,
@@ -336,13 +398,14 @@ def backfill(baseline, model_root, proof, sources, directory):
     config_manifest = {
         "schemaVersion": 1,
         "version": config_version,
+        "algorithmVersion": CONFIGURATION_ALGORITHM,
         "chartsSha256": stats["sha256"],
         "profiles": len(profile_map),
         "configurations": len(cells),
         "bands": BANDS,
         **config_stats,
-        "source": "Preserved baseline BPM7 profiles + verified CN single-play TJA",
-        "reviewSha256": sha(REVIEW.read_bytes()),
+        "source": "Preserved baseline BPM7 profiles + verified single-play TJA",
+        "reviewSha256": sha(review_path.read_bytes()),
         "baseline": "Full-good catalog with unchanged rating.py configuration aggregation",
     }
     write_json(output / "profile_configurations.manifest.json", config_manifest)
@@ -361,12 +424,12 @@ def backfill(baseline, model_root, proof, sources, directory):
             **summarize_course(courses[0]),
             "source": "tja",
         }
-    rolls["data_version"] = VERSION
+    rolls["data_version"] = version
     roll_stats = write_gz(output / "rolls.v1.json.gz", rolls)
     roll_manifest = json.loads(baseline.read("resource/rolls.manifest.json"))
     songs = rolls["songs"]
     roll_manifest.update(
-        dataVersion=VERSION,
+        dataVersion=version,
         catalogCharts=len(charts),
         coveredSongs=len(songs),
         coverageRatio=round(len(songs) / len(charts), 4),
@@ -376,31 +439,22 @@ def backfill(baseline, model_root, proof, sources, directory):
         songsWithoutLongNotes=sum(
             v["rolls"] <= 0 and v["balloons"] <= 0 for v in songs.values()
         ),
-        supplementalReview="scripts/data/cn_constant_backfill.json",
+        supplementalReview=review_path.relative_to(ROOT).as_posix(),
     )
+    if "supplementModelId" in proof:
+        from collections import Counter
+
+        for field in ("eseRoot", "mappingReport", "skipped"):
+            roll_manifest.pop(field, None)
+        roll_manifest["mergeStats"] = dict(
+            Counter(v.get("source", "unknown") for v in songs.values())
+        )
     write_json(output / "rolls.manifest.json", roll_manifest)
-    write_json(
-        ROOT / "docs/cn-constant-backfill-2026-10-16.json",
-        {
-            "version": VERSION,
-            "retrained": False,
-            "model": proof["model"],
-            "baselineReplay": checked,
-            "oldFeaturesPreserved": all(
-                charts[k]["feature"] == v["feature"]
-                for k, v in before.items()
-                if v.get("feature")
-            ),
-            "added": audit,
-            "pending": [r for r in proof["charts"] if r["status"] != "verified"],
-        },
-    )
-    print(
-        f"Added {len(audit)} AI profiles; catalog now {len(charts)} charts", flush=True
-    )
+    return charts, audit
 
 
-def build_library(baseline, proof, sources, directory):
+def build_library(baseline, proof, sources, directory, review_path=REVIEW):
+    from configuration_index import index_routes
     from scripts.chart_metrics import summarize_route
     from scripts.tja_timeline import parse_timelines
     from song_alias import normalize
@@ -448,6 +502,26 @@ def build_library(baseline, proof, sources, directory):
                 tja.writestr(info, raw)
                 hashes[relative] = sha(raw)
             chart_key = sha(encoded([relative, review["course"], 1]))[:24]
+            # A new game binding can point to a previously unbound analysis.
+            existing = db.execute(
+                "SELECT payload FROM charts WHERE key=?", (chart_key,)
+            ).fetchone()
+            if existing:
+                payload = json.loads(gzip.decompress(existing[0]))
+                if (
+                    payload["source"]["fingerprint"] != c5.fingerprint
+                    or payload["source"]["sha256"] != review["sha256"]
+                    or db.execute(
+                        "SELECT 1 FROM bindings WHERE key=?", (chart_key,)
+                    ).fetchone()
+                ):
+                    raise ValueError(f"Ambiguous or stale library entry: {key}")
+                db.execute("INSERT INTO bindings VALUES (?,?,?)", (*key, chart_key))
+                db.execute(
+                    "UPDATE catalog SET song_ids=? WHERE key=?",
+                    (json.dumps([key[0]]), chart_key),
+                )
+                continue
             timeline = next(
                 c
                 for c in parse_timelines(directory / relative)
@@ -502,6 +576,8 @@ def build_library(baseline, proof, sources, directory):
                 ),
             )
             db.execute("INSERT INTO bindings VALUES (?,?,?)", (*key, chart_key))
+            if manifest.get("configurationIndexVersion"):
+                index_routes(db, chart_key, timeline["routes"])
             built += 1
         # Refresh canonical display names and aliases for every binding, not only new charts.
         for sid, level, chart_key in db.execute(
@@ -525,20 +601,26 @@ def build_library(baseline, proof, sources, directory):
         analyses=db.execute("SELECT count(*) FROM charts").fetchone()[0],
         mappedCharts=db.execute("SELECT count(*) FROM bindings").fetchone()[0],
     )
+    if manifest.get("configurationIndexVersion"):
+        manifest["configurationRoutes"] = db.execute(
+            "SELECT count(*) FROM configuration_routes"
+        ).fetchone()[0]
     db.close()
     (directory / "sources.json").write_bytes(encoded(hashes))
-    build_id = "20261016-cn-constants-v1"
+    build_id = proof.get("buildId", "20261016-cn-constants-v1")
     manifest.update(
         buildId=build_id,
         chartsSha256=sha((output / "charts.v1.json.gz").read_bytes()),
         aliasesSha256=sha((output / "aliases.v1.json.gz").read_bytes()),
         tjaFiles=len(hashes),
         baselineBuildId=old_id,
-        supplementalReviewSha256=sha(REVIEW.read_bytes()),
+        supplementalReviewSha256=sha(review_path.read_bytes()),
         supplementalEngineSha256=sha(Path(__file__).read_bytes()),
         built=built,
         reused=manifest["analyses"] - built,
     )
+    if proof.get("eseRevision"):
+        manifest["supplementalEseRevision"] = proof["eseRevision"]
     manifest["files"] = {
         name: {
             "bytes": (directory / name).stat().st_size,
@@ -564,7 +646,7 @@ def build_library(baseline, proof, sources, directory):
         output / "chart_library.release.json",
         {
             "schemaVersion": 1,
-            "version": VERSION,
+            "version": proof["version"],
             "buildId": build_id,
             "archiveFile": package.name,
             "archiveBytes": package.stat().st_size,
