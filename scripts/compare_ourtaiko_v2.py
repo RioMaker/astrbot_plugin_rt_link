@@ -1,4 +1,4 @@
-"""Compare fixed AI constants and per-chart ratings to OurTaiko Gugu V2.
+"""Compare the original v0.23.26 AI constants and ratings to OurTaiko Gugu V2.
 
 Offline only. The report includes missing rows, and never converts a V2
 constant to an AI label. Ranks refer to the same set on both sides.
@@ -15,7 +15,7 @@ from collections import Counter
 from itertools import groupby
 from pathlib import Path
 
-from rating import calc_rating, calc_y, nearest_legal_constant
+from rating import calc_rating_baseline as calc_rating, calc_y, nearest_legal_constant
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "https://cdn.ourtaiko.org/api/gugu_constants"

@@ -11,14 +11,16 @@ from pathlib import Path
 
 if __package__:
     from .rating import TOTAL_RT_DIGITS, calculate_rhythm_ability, chart_for_record
+    from .rating_calibration import calibration
 else:
     from rating import TOTAL_RT_DIGITS, calculate_rhythm_ability, chart_for_record
+    from rating_calibration import calibration
 
 BANDS=[('ultraslow','超慢速','0–<110'),('slow','慢速','110–<140'),
        ('normal','常规','140–<180'),('fast','高速','180–<220'),
        ('ultrafast','超高速','220–<280'),('rapid','急速','280–330'),('laser','激光级','>330')]
 RESOURCE=Path(__file__).resolve().parent/'resource'/'profile_configurations.v1.json.gz'
-CONFIGURATION_ALGORITHM = 'rhythm-v2-r2-constant-cap-bpm7-branches-v1'
+CONFIGURATION_ALGORITHM = 'rhythm-v2-r2-constant-cap-bpm7-branches-v1+20261227.2'
 _ARCHIVED_RESOURCES: set[tuple[str, str]] = set()
 
 def bpm_band(value):
@@ -35,6 +37,11 @@ def load_configuration_catalog(charts,path=None):
             raise ValueError('不支持的 BPM 分档版本')
         if payload.get('algorithmVersion') != CONFIGURATION_ALGORITHM:
             raise ValueError('配置理论上限与玩家 Rating 算法不匹配')
+        if payload.get('ratingCalibration') != calibration() or any(
+            (charts.get((r['id'], r['level']), {}).get('feature') or {}).get('aiConstant') != r['calibrated']
+            for r in calibration()['charts']
+        ):
+            raise ValueError('配置理论上限与九星校准版本不匹配')
         source=path.parent/'charts.v1.json.gz'
         if not source.is_file():
             source=RESOURCE.parent/'charts.v1.json.gz'

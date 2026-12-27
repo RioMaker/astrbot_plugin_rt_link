@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": "bpm7-2026-12-27-v1",
-  "algorithmVersion": "rhythm-v2-r2-constant-cap-bpm7-branches-v1",
+  "version": "bpm7-2026-12-27.2",
+  "algorithmVersion": "rhythm-v2-r2-constant-cap-bpm7-branches-v1+20261227.2",
   "chartsSha256": "3f556d60d6efb97a2cf07e4e21f411d33cd78113aeffc92e4f45df160cf943d4",
   "profiles": 1759,
   "configurations": 116,
@@ -42,10 +42,10 @@
       ">330"
     ]
   ],
-  "sha256": "87250b8c6cf38f51cf4110d067a78f6f603d6f1e261adadf229aafe9e544f695",
-  "compressedBytes": 514841,
-  "rawBytes": 5820772,
+  "sha256": "98faf3e62ab74bf46976179fd580bf22519be19b7b1f364e35d87eea8631461f",
+  "compressedBytes": 521574,
+  "rawBytes": 5853525,
   "source": "Preserved baseline BPM7 profiles + verified single-play TJA",
   "reviewSha256": "64ba0562cf57684da103752932665d90bf93b57635b31c57cbfee0439dce213c",
-  "baseline": "Full-good catalog with unchanged rating.py configuration aggregation"
+  "baseline": "Full-good catalog after 9-star calibration, verified profiles unchanged"
 }

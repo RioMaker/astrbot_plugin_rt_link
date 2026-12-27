@@ -34,7 +34,7 @@ def digest(raw):
 
 
 def test_previous_ai_features_unchanged_and_pending_unrated():
-    charts = load_charts(RES / "charts.v1.json.gz")
+    charts = load_charts(RES / "charts.v1.json.gz", calibrated=False)
     added = {(r["id"], r["level"]) for r in REVIEW["charts"]}
     preserved = [
         [s, l, r["feature"]]

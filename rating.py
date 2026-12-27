@@ -8,7 +8,7 @@
 公式来源（MIT）：
   https://github.com/OurTaiko/taiko-rating-analyzer
 
-本模块为纯数学实现，无第三方依赖，仅依赖标准库 math / datetime。
+仅使用标准库与内置的离线校准表。无需在插件运行时训练或联网。
 """
 
 from __future__ import annotations
@@ -18,6 +18,11 @@ from collections import defaultdict
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from functools import lru_cache
+
+if __package__:
+    from .rating_calibration import curve_coefficients
+else:
+    from rating_calibration import curve_coefficients
 
 # ---------------------------------------------------------------------------
 # 常量（与 ratingCore.js 保持一致）
@@ -39,8 +44,8 @@ CONSTANT_TO_X = [
 ]
 CONSTANT_TO_X_DICT = dict(CONSTANT_TO_X)
 MAX_PLAYER_RATING = max(CONSTANT_TO_X_DICT)
-# New eligible charts can change Best 20 without any player progress.
-RATING_ALGORITHM_VERSION = "taiko-signal-rhythm-v2-r2-weighted-best20-v1+20261227"
+# Changing constants or curvature must start a new player-progress baseline.
+RATING_ALGORITHM_VERSION = "taiko-signal-rhythm-v2-r2-weighted-best20-v1+20261227.2"
 TOTAL_RT_DIGITS = 5  # Precision retained for snapshots, deltas and ranking.
 
 # OurTaiko-v1 参考维度
@@ -199,13 +204,8 @@ def _bounded_rating_values(accuracy: float) -> tuple:
     return tuple(values)
 
 
-def calc_rating(constant: float, accuracy: float) -> float:
-    """Fixed chart constant is the ceiling; only full-good precision reaches it.
-
-    Normalize the existing difficulty-dependent nonlinear curve. The lower-
-    difficulty envelope also guarantees that harder charts never score less at
-    identical precision. No fitted coefficients or player-dependent inputs.
-    """
+def calc_rating_baseline(constant: float, accuracy: float) -> float:
+    """Frozen v0.23.26 R2 curve for reproducible comparisons."""
     if constant not in CONSTANT_TO_X_DICT:
         raise RatingError(f"未知定数 {constant}")
     if not math.isfinite(accuracy) or not 0.75 <= accuracy <= 1.0:
@@ -213,6 +213,43 @@ def calc_rating(constant: float, accuracy: float) -> float:
     if accuracy == 1.0:
         return float(constant)
     return _bounded_rating_values(float(accuracy))[_CONSTANT_INDEX[float(constant)]]
+
+
+_HIGH_START = _bounded_rating_values(0.95)
+
+
+@lru_cache(maxsize=4096)
+def _high_ratings(accuracy: float) -> tuple:
+    """Bend only the last 5% of R2 while keeping both endpoints and monotonicity."""
+    envelope = 0.0
+    values = []
+    coefficients = curve_coefficients(_LEGAL_CONSTANTS, _HIGH_START)
+    for c, r, start, k in zip(
+        _LEGAL_CONSTANTS, _bounded_rating_values(accuracy), _HIGH_START, coefficients
+    ):
+        p = (r - start) / (c - start)
+        # d(p + k*p*(1-p))/dp >= 1 - |k| > 0. The running maximum
+        # preserves this ordering and prevents inversions across difficulties.
+        corrected = r + (c - start) * k * p * (1 - p)
+        envelope = max(envelope, min(corrected, math.nextafter(c, 0.0)))
+        values.append(envelope)
+    return tuple(values)
+
+
+def calc_rating(constant: float, accuracy: float) -> float:
+    """Fixed AI ceiling. Same constant and accuracy give the same score."""
+    baseline = calc_rating_baseline(constant, accuracy)
+    if accuracy <= 0.95 or accuracy == 1.0:
+        return baseline
+    index = _CONSTANT_INDEX[float(constant)]
+    # The rounded linear and exponential branches of the historical y function
+    # have a small downward step. Bridge it only for AI, leaving V1 and the
+    # original comparison untouched. Both endpoints are on the 0.01% grid.
+    if 0.9793 < accuracy < 0.9794:
+        left, right = _high_ratings(0.9793)[index], _high_ratings(0.9794)[index]
+        t = (float(accuracy) - 0.9793) / (0.9794 - 0.9793)
+        return left + (right - left) * t
+    return _high_ratings(float(accuracy))[index]
 
 
 def calc_accuracy(good: int, ok: int, bad: int, total_notes: int, dondaful: int = 0) -> float:

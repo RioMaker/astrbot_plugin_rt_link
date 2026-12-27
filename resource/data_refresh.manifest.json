@@ -55,7 +55,8 @@
     "scripts/data/rating_supplement.json",
     "scripts/data/cn_constant_backfill.json",
     "scripts/data/cn_catalog_overrides.json",
-    "docs/ourtaiko-v2-2026-12-27.md"
+    "docs/ourtaiko-v2-2026-12-27.md",
+    "docs/rating-calibration-2026-12-27.md"
   ],
   "resourcesSha256": {
     "aliases.v1.json.gz": "0ae684efd408e8d43ac873a5b3e12e391388aebc740bc48271d5bdc4fbcfb13a",
@@ -65,9 +66,20 @@
     "cn-tja-20261016.zip": "b4f1f087b1acc1192f641466ca77a21de8665b663d432054a8adaf909f02a471",
     "dan_courses.v1.json.gz": "0697c148daf57ce3634cfc88351ebc35adc86a2ebbabe283c5c990c0dcd4affd",
     "profile_configurations.provenance.json.gz": "c4f76dc05022d47ca44d38a2891206ee7cca2f3ac6440919141fc1a7c99d68ba",
-    "profile_configurations.v1.json.gz": "87250b8c6cf38f51cf4110d067a78f6f603d6f1e261adadf229aafe9e544f695",
+    "profile_configurations.v1.json.gz": "98faf3e62ab74bf46976179fd580bf22519be19b7b1f364e35d87eea8631461f",
     "rolls.v1.json.gz": "33b8fac414358c3a13b70b12fb22930a2052430053b10c702bb9fa9b24217e7c",
     "score_rank.v1.json.gz": "ab97723171bac831b8c348e0f3f8edf31ef04d292fcb9d5437897627bd06ed08",
-    "技神闇鬼.zip": "c7a21eb519af647a9431e0e36180d7cf084b0d4eeea7ea57351d46a2e4e338d4"
+    "技神闇鬼.zip": "c7a21eb519af647a9431e0e36180d7cf084b0d4eeea7ea57351d46a2e4e338d4",
+    "rating_calibration.v1.json": "ba4b4066291a50a71493b87f2bc6a50687b68db1e9345f11d3dc4f5652539678"
+  },
+  "ratingCalibration": {
+    "version": "2026-12-27.2",
+    "baselineCommit": "b25faa34c83e65299e3218cf8b9022c3af5604c7",
+    "reference": "OurTaiko V2",
+    "v2Sha256": "8ecc94561186227ebf8c1b762a63e0ebde204ba8dad1ef05deaca234866259b4",
+    "calibratedSinglePlayerNineStarCharts": 378,
+    "validationCharts": 314,
+    "validationNineStarCharts": 77,
+    "comparison": "docs/rating-calibration-2026-12-27.md"
   }
 }

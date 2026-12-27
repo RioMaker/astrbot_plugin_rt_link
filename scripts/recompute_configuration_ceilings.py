@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from profile_data import BANDS, CONFIGURATION_ALGORITHM
 from rating import calculate_ai_values, calculate_rhythm_ability
+from rating_calibration import VERSION, calibration
 from storage import load_charts
 
 
@@ -62,7 +63,11 @@ def rebuild(output):
     }
     for cell in payload["cells"]:
         cell["ceiling"] = full.get(cell["key"], {}).get("score")
+    payload["version"] = "bpm7-" + VERSION
     payload["algorithmVersion"] = CONFIGURATION_ALGORITHM
+    # Catalog history archives the base charts plus this resource. Keep the
+    # actual rating inputs together with the corresponding configuration caps.
+    payload["ratingCalibration"] = calibration()
     compressed = gzip.compress(
         json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
         mtime=0,
@@ -76,7 +81,7 @@ def rebuild(output):
         sha256=hashlib.sha256(compressed).hexdigest(),
         compressedBytes=len(compressed),
         rawBytes=len(gzip.decompress(compressed)),
-        baseline="Full-good catalog under fixed-constant-capped nonlinear player Rating; verified profiles unchanged",
+        baseline="Full-good catalog after 9-star calibration, verified profiles unchanged",
     )
     output.mkdir(parents=True, exist_ok=True)
     (output / "profile_configurations.v1.json.gz").write_bytes(compressed)

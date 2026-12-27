@@ -18,7 +18,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import rating
-from profile_data import BANDS, bpm_band
+from profile_data import BANDS, CONFIGURATION_ALGORITHM, bpm_band
+from rating_calibration import calibration
 from storage import load_charts
 
 
@@ -78,6 +79,7 @@ def build(model_root, ese_root, version, output):
         cells.append({'key':key, 'pattern':pattern, 'band':band,
                       'ceiling':full.get(key, {}).get('score'), 'catalogSamples':count})
     resource = {'schemaVersion':1, 'version':version,
+                'algorithmVersion':CONFIGURATION_ALGORITHM, 'ratingCalibration':calibration(),
                 'chartsSha256':hashlib.sha256(source.read_bytes()).hexdigest(), 'bands':BANDS,
                 'profiles':[{'id':key[0], 'level':key[1], 'totalNotes':chart['totalNotes'],
                              'rhythmProfile':{field:chart['feature']['rhythmProfile'].get(field, [])
@@ -85,6 +87,7 @@ def build(model_root, ese_root, version, output):
                             for key, chart in sorted(rebuilt.items())], 'cells':cells}
     compressed = gzip.compress(json.dumps(resource, ensure_ascii=False, separators=(',', ':')).encode('utf-8'), compresslevel=9, mtime=0)
     manifest = {'schemaVersion':1, 'version':version, 'chartsSha256':resource['chartsSha256'],
+                'algorithmVersion':CONFIGURATION_ALGORITHM,
                 'profiles':len(rebuilt), 'configurations':len(cells), 'bands':BANDS,
                 'sha256':hashlib.sha256(compressed).hexdigest(), 'compressedBytes':len(compressed),
                 'source':'ESE TJA with parser-v5 mapping; fingerprint and totalNotes verified',

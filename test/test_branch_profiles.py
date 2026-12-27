@@ -70,8 +70,9 @@ def test_all_nine_real_branch_profiles_and_preserved_masters(charts):
         assert row["accuracy"] == pytest.approx((RESOLVED[key] - 5) / RESOLVED[key])
         assert row["ourTaikoV1"] is None
     raw = json.loads(gzip.decompress((RESOURCE / "charts.v1.json.gz").read_bytes()))
+    base = load_charts(RESOURCE / "charts.v1.json.gz", calibrated=False)
     for original in raw:
-        loaded = charts[original["id"], original["level"]]
+        loaded = base[original["id"], original["level"]]
         assert {k: loaded[k] for k in original} == original
     assert (
         hashlib.sha256((RESOURCE / "charts.v1.json.gz").read_bytes()).hexdigest()

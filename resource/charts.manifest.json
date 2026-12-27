@@ -20,8 +20,10 @@
   "rawBytes": 7784087,
   "sha256": "3f556d60d6efb97a2cf07e4e21f411d33cd78113aeffc92e4f45df160cf943d4",
   "backfillVersion": "2026-12-27.1",
-  "catalogVersion": "taiko-signal-rhythm-v2-2026-08-05+cn-2026-12-27.1+2026-10-16-branches-v1",
+  "catalogVersion": "taiko-signal-rhythm-v2-2026-08-05+cn-2026-12-27.1+2026-10-16-branches-v1+cal-2026-12-27.2",
   "branchProfilesVersion": "2026-10-16-branches-v1",
   "branchProfilesSha256": "fff428b0b1d812650b8018988d06ea9032165492ac8daf5e0ea514f46970a09e",
-  "supplementModelId": "taiko-signal-rhythm-v2-2026-12-27-supplement"
+  "supplementModelId": "taiko-signal-rhythm-v2-2026-12-27-supplement",
+  "calibrationSha256": "ba4b4066291a50a71493b87f2bc6a50687b68db1e9345f11d3dc4f5652539678",
+  "calibrationVersion": "2026-12-27.2"
 }

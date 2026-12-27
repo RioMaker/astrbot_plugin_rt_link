@@ -138,7 +138,9 @@ AI v2 单谱 Rating 以固定 AI 定数为上限，全良达到该定数。综�
 
 成绩评价是由该谱極分数确定的八档分数门槛。「极」可以通过判定或黄条连打补分。[成绩评价与连打](docs/score-rank.md)及[单人分支核验](docs/branch-note-audit-2026-10-16.md)
 
-[曲库更新与 OurTaiko V2 对比](docs/ourtaiko-v2-2026-12-27.md)收录逐谱偏离曲线和全量明细。1,413 张原有 AI 谱面保留原值，346 张增补谱面使用独立训练的补充模型。V2 仅用于对照。
+v0.23.27 [九星定数与高精度评分校准](docs/rating-calibration-2026-12-27.md)提供[调整前后逐谱曲线](docs/rating-calibration-2026-12-27.html)和[全量明细](docs/rating-calibration-2026-12-27.csv)。378 张单人九星谱更新 AI 连续定数。全库的 AI 评分在 95% 以上调整曲率，全良仍按落档定数封顶。校准使用 OurTaiko V2 开发集，另留出 314 张单人谱检验效果。升级后首次同步重新建立 RT 基线。
+
+[v0.23.26 曲库与原始对比](docs/ourtaiko-v2-2026-12-27.md)保留校准前的 1,413 张原有 AI 谱面与 346 张独立增补谱面，便于复核。
 
 [数据清单](resource/data_refresh.manifest.json)记录本次曲库快照与资源哈希。详见 [谱面回填说明](docs/cn-constant-backfill-2026-10-16.md)、[公共谱面库](docs/chart-library.md)及[别名维护](docs/song-aliases.md)。
 

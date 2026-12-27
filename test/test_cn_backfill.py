@@ -59,7 +59,7 @@ def test_reviewed_single_charts_rate_with_current_note_counts(tmp_path):
 
 
 def test_pending_charts_are_never_filled_and_reference_versions_stay_separate():
-    charts = load_charts(RESOURCE / "charts.v1.json.gz")
+    charts = load_charts(RESOURCE / "charts.v1.json.gz", calibrated=False)
     added = {
         (r["id"], r["level"]) for r in REVIEW["charts"] if r["status"] == "verified"
     }
@@ -76,7 +76,7 @@ def test_pending_charts_are_never_filled_and_reference_versions_stay_separate():
     from service import CATALOG_VERSION
 
     assert "+cn-2026-12-27.1" in CATALOG_VERSION
-    assert CATALOG_VERSION.endswith("+2026-10-16-branches-v1")
+    assert CATALOG_VERSION.endswith("+2026-10-16-branches-v1+cal-2026-12-27.2")
     assert Counter(r["status"] for r in REVIEW["charts"]) == {
         "verified": 86,
         "deferred-double": 6,

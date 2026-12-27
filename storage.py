@@ -21,16 +21,18 @@ from pathlib import Path
 
 if __package__:
     from .rating import TOTAL_RT_DIGITS
+    from .rating_calibration import apply_constants
 else:
     from rating import TOTAL_RT_DIGITS
+    from rating_calibration import apply_constants
 
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def load_charts(path) -> dict:
-    """加载谱面数据（支持 .gz 与纯 .json），返回 {(song_no, level): chart}。"""
+def load_charts(path, *, calibrated=True) -> dict:
+    """加载谱面与对应校准表。仅回放历史资源时指定 calibrated=False。"""
     raw_bytes = Path(path).read_bytes()
     raw = gzip.decompress(raw_bytes) if str(path).endswith(".gz") else raw_bytes
     data = json.loads(raw.decode("utf-8"))
@@ -61,6 +63,8 @@ def load_charts(path) -> dict:
                 raise ValueError("分支画像引用了不存在的谱面")
             chart["branchProfiles"] = item["profiles"]
             chart["branchAmbiguities"] = item["ambiguous"]
+    if calibrated and Path(path).name == "charts.v1.json.gz":
+        apply_constants(charts, raw_bytes, Path(path).parent)
     return charts
 
 
