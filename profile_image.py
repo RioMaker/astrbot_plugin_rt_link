@@ -37,6 +37,7 @@ DIFFICULTY_ASSETS = {4: 'oni', 5: 'ura'}
 MAX_SYNC_CHANGE_ITEMS = 24
 SYNC_COLUMNS = 3
 SYNC_CARD_STEP = 144
+SYNC_OVERFLOW_HEIGHT = 56
 
 
 def _parse_iso_dt(value):
@@ -228,21 +229,33 @@ def card_rating_ceiling(row):
         return None
 
 
-def _sync_grid(count):
+def _sync_grid(count, *, compact=False):
     """Return the card origin and height relative to the section heading."""
+    if not count:
+        return 70, 0 if compact else 98, 72
     if 0 < count < SYNC_COLUMNS:
-        # The heading and summary occupy the first column beside the cards.
-        return 510, 0, SYNC_CARD_STEP
-    return 70, 98, math.ceil(count / SYNC_COLUMNS) * SYNC_CARD_STEP if count else 72
+        # Short lists leave room on the left for the heading and summary.
+        left_columns = SYNC_COLUMNS - count if compact else 1
+        return 70 + left_columns * 440, 0, SYNC_CARD_STEP
+    rows = math.ceil(min(count, MAX_SYNC_CHANGE_ITEMS) / SYNC_COLUMNS)
+    return 70, 72 if compact else 98, rows * SYNC_CARD_STEP
 
 
 def sync_changes_height(changes):
     if changes is None:
         return 0
     items = changes["items"]
-    _, offset, rows_height = _sync_grid(min(len(items), MAX_SYNC_CHANGE_ITEMS))
-    overflow_height = 56 if len(items) > MAX_SYNC_CHANGE_ITEMS else 0
+    _, offset, rows_height = _sync_grid(len(items))
+    overflow_height = SYNC_OVERFLOW_HEIGHT if len(items) > MAX_SYNC_CHANGE_ITEMS else 0
     return offset + rows_height + overflow_height + 42
+
+
+def _sync_counts(items):
+    up = sum((r["delta"] or 0) > 0 for r in items)
+    down = sum((r["delta"] or 0) < 0 for r in items)
+    new = sum(r["delta"] is None for r in items)
+    ratings = sum(bool(r.get("ratingDelta")) for r in items)
+    return up, down, new, ratings
 
 
 def card_rating_text(row):
@@ -665,10 +678,7 @@ class ProfileRenderer:
         if changes is None:
             return
         items = changes["items"]
-        up = sum(r["delta"] is not None and r["delta"] > 0 for r in items)
-        down = sum(r["delta"] is not None and r["delta"] < 0 for r in items)
-        new = sum(r["delta"] is None for r in items)
-        ratings = sum(bool(r.get("ratingDelta")) for r in items)
+        up, down, new, ratings = _sync_counts(items)
         source = changes.get("source", "")
         if changes.get("changedAt"):
             try:
@@ -679,8 +689,7 @@ class ProfileRenderer:
                 local_time = changed_at.astimezone(timezone(timedelta(hours=8)))
                 source = f"{source} · {local_time:%Y.%m.%d %H:%M}"
         d = ImageDraw.Draw(im)
-        visible = items[:MAX_SYNC_CHANGE_ITEMS]
-        left, offset, rows_height = _sync_grid(len(visible))
+        left, offset, rows_height = _sync_grid(len(items))
         summary = f"分数 ↑ {up} / ↓ {down} · Rating {ratings} 首 · 新收录 {new} 首"
         note = " · ".join(filter(None, (source, summary))) if offset else ""
         theme.section(d, "03 / SYNC CHANGES", "最近一次成绩变化", y, note)
@@ -699,6 +708,11 @@ class ProfileRenderer:
                 note = "最高分无变化。玩家 Rating 基线已建立，有变化时将显示升降。"
             txt(d, note, 94, top + 24, 22, MUTED)
             return
+        self._sync_cards(im, items, left, top, rows_height)
+
+    def _sync_cards(self, im, items, left, top, rows_height):
+        d = ImageDraw.Draw(im)
+        visible = items[:MAX_SYNC_CHANGE_ITEMS]
         records = {(r["id"], r["level"]): r for r in self.analysis["records"]}
         for index, row in enumerate(visible):
             key = (row["id"], row["level"])
@@ -815,25 +829,18 @@ class ProfileRenderer:
         txt(d, '补分方式分别估算，每种方式均假设其余得分条件保持不变。', 70, note_y, 18, MUTED)
         txt(d, '连打指黄条额外打数，不含风船；实际达成以游戏结算为准。', 70, note_y + 30, 18, MUTED)
 
-    def profile(self, data):
-        best_rows = max(1, math.ceil(len(self.best_rows) / 3))
-        recommendation_count = min(8, len(self.improvement["items"]))
-        changes = self.analysis.get("profileSyncChanges")
-        changes_height = sync_changes_height(changes)
-        best_heading = 1937 + changes_height
-        best_y = best_heading + 101
-        next_heading = (
-            best_y
-            + best_rows * (BEST_CARD_STEP if self.analysis["records"] else 220)
-            + 42
-        )
-        next_y = next_heading + 98
-        height = next_y + next_plays_height(recommendation_count) + 56
-        im = Image.new("RGBA", (1440, height), PAPER)
+    def player_header(self, im, *, update=False):
         d = ImageDraw.Draw(im)
-        rating = self.analysis["summary"]["rating"]
-        txt(d, "鼓迹", 70, 52, 35, INK, True)
-        txt(d, "RTLINK / PROFILE", 170, 65, 19, RED)
+        rating = (
+            None
+            if self.analysis.get("ratingUnavailable")
+            else self.analysis["summary"]["rating"]
+        )
+        txt(d, "更新汇总" if update else "鼓迹", 70, 52, 35, INK, True)
+        if update:
+            txt(d, "RTLINK / UPDATE", 240, 65, 19, RED)
+        else:
+            txt(d, "RTLINK / PROFILE", 170, 65, 19, RED)
         txt(
             d,
             theme.ellipsize(
@@ -851,11 +858,22 @@ class ProfileRenderer:
         d.line((70, 120, 1370, 120), fill=LINE, width=1)
         box(d, 70, 148, 390, 340, "#17202a", "#17202a", 24)
         txt(d, "AI 综合 RATING", 108, 185, 22, "#b9deda")
-        theme.ring(im, 265, 321, 98, rating)
+        theme.ring(im, 265, 321, 98, rating or 0)
         d = ImageDraw.Draw(im)
         rating_text = format_total_rt(rating)
-        txt(d, rating_text, 265, 284, min(59, 280 // len(rating_text)), "#ffffff", True, "center")
-        delta = ((self.analysis.get('profileSyncChanges') or {}).get('metricDeltas') or {}).get('rating')
+        txt(
+            d,
+            rating_text,
+            265,
+            284 if rating is not None else 316,
+            min(59, 280 // len(rating_text)),
+            "#ffffff",
+            True,
+            "center",
+        )
+        delta = (
+            (self.analysis.get("profileSyncChanges") or {}).get("metricDeltas") or {}
+        ).get("rating")
         draw_delta_badge(d, delta, 265, 252, 15, True, "center", base_color="#ffffff")
         txt(d, f"/ {MAX_PLAYER_RATING:.2f}", 265, 355, 19, "#bac7ce", align="center")
         txt(
@@ -868,6 +886,99 @@ class ProfileRenderer:
             align="center",
         )
         self.overview(im)
+
+    def update(self):
+        changes = self.analysis.get("profileSyncChanges") or {}
+        items = changes.get("items", [])
+        count = len(items)
+        y = 526
+        left, offset, rows_height = _sync_grid(count, compact=True)
+        top = y + offset
+        bottom = (
+            top
+            + rows_height
+            + (SYNC_OVERFLOW_HEIGHT if count > MAX_SYNC_CHANGE_ITEMS else 0)
+        )
+        im = Image.new("RGBA", (1440, bottom + 92), PAPER)
+        self.player_header(im, update=True)
+        d = ImageDraw.Draw(im)
+        if items:
+            up, down, new, ratings = _sync_counts(items)
+            txt(d, "本次变化", 70, y + 10, 32, INK, True)
+            txt(d, f"{count:,} 张谱面", 222, y + 18, 22, MUTED)
+            stats = [
+                ("分数提升", up, TEAL),
+                ("分数下降", down, RED),
+                ("新收录", new, TEAL),
+                ("单谱 Rating 变化", ratings, INK),
+            ]
+            for i, (label, value, color) in enumerate(stats):
+                if offset:
+                    x, yy = 472 + i * 213, y + 12
+                elif count == 1:
+                    x, yy = 70 + i * 201, y + 78
+                else:
+                    x, yy = 70 + i % 2 * 198, y + 59 + i // 2 * 41
+                txt(d, label, x, yy + 6, 20, MUTED)
+                txt(
+                    d,
+                    f"{value:,}",
+                    x + _font(20).getlength(label) + 16,
+                    yy,
+                    28,
+                    color if value else MUTED,
+                    True,
+                )
+            self._sync_cards(im, items, left, top, rows_height)
+        else:
+            if self.analysis.get("ratingUnavailable"):
+                note = "当前没有可计算 Rating 的成绩。"
+            elif not changes.get("baseline"):
+                note = "首次同步完成。下次同步时将显示成绩变化。"
+            elif changes.get("ratingModelChanged"):
+                note = "Rating 算法已更新，本次重新记录起始值。最高分没有变化。"
+            else:
+                note = "本次同步中，最高分和单谱 Rating 均无变化。"
+            box(d, 70, y, 1300, rows_height)
+            txt(d, note, 96, y + 24, 23, INK)
+
+        d.line((70, bottom + 18, 1370, bottom + 18), fill=LINE)
+        cy = bottom + 53
+        d.ellipse((70, cy - 12, 94, cy + 12), fill=TEAL)
+        d.line([(76, cy), (81, cy + 5), (89, cy - 5)], fill=WHITE, width=3)
+        txt(d, "同步完成", 106, cy - 10, 20, TEAL, True)
+        if self.analysis.get("_historySaved") is False:
+            txt(d, "详细历史快照未保存，请检查日志。", 210, cy - 10, 19, RED)
+        else:
+            txt(d, "统计范围 · 鬼 / 里鬼", 210, cy - 10, 19, MUTED)
+        if not self.analysis.get("ratingUnavailable"):
+            txt(
+                d,
+                "查看完整画像  /rtlink profile",
+                1370,
+                cy - 10,
+                19,
+                MUTED,
+                align="right",
+            )
+        return im.convert("RGB")
+
+    def profile(self, data):
+        best_rows = max(1, math.ceil(len(self.best_rows) / 3))
+        recommendation_count = min(8, len(self.improvement["items"]))
+        changes = self.analysis.get("profileSyncChanges")
+        changes_height = sync_changes_height(changes)
+        best_heading = 1937 + changes_height
+        best_y = best_heading + 101
+        next_heading = (
+            best_y
+            + best_rows * (BEST_CARD_STEP if self.analysis["records"] else 220)
+            + 42
+        )
+        next_y = next_heading + 98
+        height = next_y + next_plays_height(recommendation_count) + 56
+        im = Image.new("RGBA", (1440, height), PAPER)
+        self.player_header(im)
         galaxy(im, build_report_data(self.analysis))
         d = ImageDraw.Draw(im)
         txt(d, "角标 +/- 显示最近一次成绩变化。“中位差”表示与七维中位数的差距。", 70, 1250, 19, MUTED)
@@ -1014,6 +1125,18 @@ def _save_image(image,out_path):
 def render_profile_image(analysis,out_path,generated_at=None):
     data=build_profile_data(analysis,generated_at)
     return _save_image(ProfileRenderer(data).profile(data['configurations']),out_path)
+
+def render_update_image(analysis, out_path, generated_at=None):
+    data = build_profile_data(analysis, generated_at)
+    # 个人画像保留最近一次变化，更新汇总只显示本次同步实际发生的变化。
+    changes = data["analysis"].get("profileSyncChanges") or {}
+    if changes.get("changedAt") and changes["changedAt"] != analysis.get(
+        "profileSyncedAt"
+    ):
+        changes["items"] = []
+        changes.pop("metricDeltas", None)
+    return _save_image(ProfileRenderer(data).update(), out_path)
+
 
 def render_configuration_image(analysis,out_path,generated_at=None):
     data=build_profile_data(analysis,generated_at)

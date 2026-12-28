@@ -66,6 +66,7 @@ class MultiSourceService:
             "request_alias",
             "score_sync_reminder_text",
             "force_update",
+            "generate_update_image",
             "generate_profile_image",
             "generate_report_image",
             "generate_configuration_image",

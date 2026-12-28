@@ -296,6 +296,37 @@ def test_render_all_changes_and_best20_markers(tmp_path, monkeypatch):
         assert im.width == 1440 and im.height > 5000
 
 
+def test_update_summary_counts_all_changes_but_limits_cards(tmp_path, monkeypatch):
+    import profile_image
+
+    labels = []
+    original = profile_image.txt
+
+    def capture(draw, value, *args, **kwargs):
+        labels.append(str(value))
+        return original(draw, value, *args, **kwargs)
+
+    monkeypatch.setattr(profile_image, "txt", capture)
+    rows = [
+        {
+            "id": i,
+            "level": 4,
+            "title": f"曲目{i}",
+            "previousScore": 900000,
+            "highScore": 910000,
+            "delta": 10000,
+        }
+        for i in range(25)
+    ]
+    data = {"profileSyncChanges": {"baseline": True, "items": rows}}
+    path = profile_image.render_update_image(data, tmp_path / "update.png")
+    assert "25 张谱面" in labels and labels[labels.index("分数提升") + 1] == "25"
+    assert "曲目23" in labels and "曲目24" not in labels
+    assert any("其余 1 条已省略" in label for label in labels)
+    with Image.open(path) as image:
+        assert image.height < 2000
+
+
 def test_sync_cards_distinguish_difficulties_and_use_current_badges(monkeypatch):
     import profile_image as renderer
 

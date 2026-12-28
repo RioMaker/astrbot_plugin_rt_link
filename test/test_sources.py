@@ -8,7 +8,9 @@ import urllib.error
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
+import profile_image
 import service as service_mod
 from sakura_client import SakuraAPIError, SakuraClient, _NoRedirect, normalize_sakura
 from service import MemoryBindingsStore, ScoreService
@@ -205,6 +207,96 @@ def test_profile_refresh_bypasses_cache_and_stops_on_sync_failure(tmp_path, char
         finally:
             for service in router.services.values():
                 service.db.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("source", ["kinoko", "sakura"])
+def test_update_image_refreshes_once_and_only_shows_current_changes(
+    tmp_path, charts, monkeypatch, source
+):
+    labels = []
+    original = profile_image.txt
+
+    def capture(draw, value, *args, **kwargs):
+        labels.append(str(value))
+        return original(draw, value, *args, **kwargs)
+
+    monkeypatch.setattr(profile_image, "txt", capture)
+
+    async def run():
+        router, kinoko, sakura = setup_services(tmp_path, charts)
+        client = sakura if source == "sakura" else kinoko
+        service = router.services[source]
+
+        async def update():
+            labels.clear()
+            calls = client.calls
+            ok, path = await router.generate_update_image("qq")
+            assert ok, path
+            assert client.calls - calls == (1 if source == "sakura" else 2)
+            assert Path(path).parent == Path(service.report_dir)
+            assert Path(path).name.startswith("update_qq_")
+            with Image.open(path) as image:
+                assert image.format == "PNG" and image.mode == "RGB"
+                assert image.width == 1440 and image.height < 1000
+            assert "同步完成" in labels
+            assert f"PLAYER 001234 · 国服 · {service.provider_label}" in labels
+            return path
+
+        try:
+            if source == "sakura":
+                assert (await router.bind_sakura("qq", "x" * 48))[0]
+            first = await update()
+            assert any("首次同步" in label for label in labels)
+            row = client.data["data"]["songs"][0]
+            row["high_score"] += 1230
+            row["best_score_rank"] += 1
+            second = await update()
+            assert first != second and "↑ +1,230" in labels
+            saved = service.db.get_rating_cache("qq")["profileSyncChanges"]
+            assert saved["metricDeltas"]["overview"]["rank:6"] == 1
+            await update()
+            assert "↑ +1,230" not in labels
+            assert any("最高分和单谱 Rating 均无变化" in label for label in labels)
+            assert service.db.get_rating_cache("qq")["profileSyncChanges"] == saved
+            row["song_no"] = 99999999  # 鬼谱已玩，但本地没有评级模型。
+            await update()
+            assert "已玩 1" in labels and "—" in labels
+            assert service.db.get_rating_cache("qq")["ratingUnavailable"]
+            assert len(list(Path(service.report_dir).glob("update_qq_*.png"))) == 3
+            client.fail = True
+            labels.clear()
+            ok, message = await router.generate_update_image("qq")
+            assert not ok and "查询失败" in message and not labels
+            await router.unbind("qq")
+            ok, message = await router.generate_update_image("qq")
+            assert not ok and "尚未绑定" in message and not labels
+        finally:
+            for svc in router.services.values():
+                svc.db.close()
+
+    asyncio.run(run())
+
+
+def test_update_image_failure_returns_successful_sync_text(
+    tmp_path, charts, monkeypatch
+):
+    def fail_render(analysis, path):
+        raise OSError("render failed")
+
+    monkeypatch.setattr(service_mod, "render_update_image", fail_render)
+
+    async def run():
+        router, client, _ = setup_services(tmp_path, charts)
+        try:
+            ok, message = await router.generate_update_image("qq")
+            assert not ok and "同步完成" in message and "综合 Rating" in message
+            assert "更新汇总图生成失败" in message and client.calls == 2
+            assert len(router.services["kinoko"].db.get_rating_snapshots("qq")) == 1
+        finally:
+            for svc in router.services.values():
+                svc.db.close()
 
     asyncio.run(run())
 

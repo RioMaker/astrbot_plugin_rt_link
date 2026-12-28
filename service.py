@@ -38,7 +38,7 @@ if __package__:
     from .dan_query import evaluate_player_dan_text
     from .help_image import render_help_image
     from .improve_image import render_improve_image
-    from .profile_image import render_profile_image, render_configuration_image
+    from .profile_image import render_profile_image, render_configuration_image, render_update_image
     from .profile_data import (load_configuration_catalog, configuration_scores,
                                unique_score_rows, score_sync_changes, add_profile_rating_changes, profile_rating_baseline, configuration_history_payload,
                                archive_configuration_resources, CONFIGURATION_ALGORITHM)
@@ -59,7 +59,7 @@ else:
     from dan_query import evaluate_player_dan_text
     from help_image import render_help_image
     from improve_image import render_improve_image
-    from profile_image import render_profile_image, render_configuration_image
+    from profile_image import render_profile_image, render_configuration_image, render_update_image
     from profile_data import (load_configuration_catalog, configuration_scores,
                               unique_score_rows, score_sync_changes, add_profile_rating_changes, profile_rating_baseline, configuration_history_payload,
                               archive_configuration_resources, CONFIGURATION_ALGORITHM)
@@ -611,7 +611,9 @@ class ScoreService:
     # ------------------------------------------------------------------
     # 同步 / 分析
     # ------------------------------------------------------------------
-    async def _sync(self, qq, *, attempt=None) -> tuple[bool, str, dict | None]:
+    async def _sync(
+        self, qq, *, attempt=None, include_unrated_overview=False
+    ) -> tuple[bool, str, dict | None]:
         b = await self._binding(qq)
         if not b:
             return False, unbound_message(qq), None
@@ -727,10 +729,40 @@ class ScoreService:
         except rating_mod.RatingError as e:
             return False, f"评级计算失败：{e}", None
 
+        def _score_overview():
+            # 评级与皇冠按鬼、里鬼的最佳成绩统计，未参与 Rating 的谱面也计入。
+            fields = (
+                "id",
+                "level",
+                "title",
+                "bestScoreRank",
+                "clearCount",
+                "fullComboCount",
+                "dondafulComboCount",
+            )
+            rows = unique_score_rows(
+                [
+                    {
+                        **{key: row.get(key) for key in fields},
+                        "highScore": row["raw"].get("high_score"),
+                    }
+                    for row in normalized_by_source[source]["rows"]
+                ]
+            )
+            for row in rows:
+                row["title"] = (
+                    self.charts.get((row["id"], row["level"]), {}).get("title")
+                    or row["title"]
+                )
+            changes = score_sync_changes(previous_scores[source], rows)
+            changes["source"] = source
+            return {"profileScoreRows": rows, "profileSyncChanges": changes}
+
         rating_version = (RATING_ALGORITHM_VERSION, CATALOG_VERSION, CATALOG_SCHEMA_VERSION)
         if not result["records"]:
             if await self._binding(qq) != b:
                 return False, "绑定在同步期间发生变化，请重新发送 /rtlink。", None
+            synced_at = datetime.now(timezone.utc).isoformat()
             if self.db is not None:
                 cache = {
                     "_cacheSchema": RATING_CACHE_SCHEMA,
@@ -738,7 +770,7 @@ class ScoreService:
                     "ratingAlgorithmVersion": RATING_ALGORITHM_VERSION,
                     "ratingUnavailable": True,
                     "meta": {"playerId": player_id, "server": server},
-                    "profileSyncedAt": datetime.now(timezone.utc).isoformat(),
+                    "profileSyncedAt": synced_at,
                     "profileConfigurations": {
                         "resourceHash": self.configuration_catalog.get("hash"),
                         "algorithmVersion": CONFIGURATION_ALGORITHM,
@@ -751,7 +783,19 @@ class ScoreService:
                     return False, "Rating 同步记录保存失败，请重试。", None
             if self.medals is not None:
                 await self.medals.after_sync(qq, None)
-            return True, f"同步完成。{NO_RATED_SCORES_MESSAGE}", None
+            overview = None
+            if include_unrated_overview:
+                overview = await asyncio.to_thread(_score_overview)
+                overview.update(
+                    meta={
+                        "playerId": player_id,
+                        "server": server,
+                        "provider": self.provider_label,
+                    },
+                    profileSyncedAt=synced_at,
+                    ratingUnavailable=True,
+                )
+            return True, f"同步完成。{NO_RATED_SCORES_MESSAGE}", overview
 
         def _build_slim():
             if self.provider == "sakura":
@@ -761,26 +805,7 @@ class ScoreService:
             slim_obj = _slim_result(result)
             # Freeze identity from the binding used by this sync, not optional API metadata.
             slim_obj['meta'] = {**slim_obj['meta'], 'playerId': player_id, 'server': server, 'provider': self.provider_label}
-            fields = ('id', 'level', 'title', 'highScore', 'bestScoreRank', 'clearCount', 'fullComboCount', 'dondafulComboCount')
-            normalized = normalized_by_source.get(source) or rating_mod.normalize_scores(payload_for_rating, rated_only=False)
-            slim_obj["profileScoreRows"] = unique_score_rows(
-                [
-                    {
-                        **{key: row.get(key) for key in fields},
-                        "highScore": row["raw"].get("high_score"),
-                    }
-                    for row in normalized["rows"]
-                ]
-            )
-            for row in slim_obj["profileScoreRows"]:
-                row["title"] = (
-                    self.charts.get((row["id"], row["level"]), {}).get("title")
-                    or row["title"]
-                )
-            slim_obj["profileSyncChanges"] = score_sync_changes(
-                previous_scores.get(source, []), slim_obj["profileScoreRows"]
-            )
-            slim_obj["profileSyncChanges"]["source"] = source
+            slim_obj.update(_score_overview())
             for row in slim_obj["records"]:
                 row["title"] = (
                     self.charts.get((row["id"], row["level"]), {}).get("title")
@@ -840,7 +865,7 @@ class ScoreService:
             except sqlite3.Error:
                 self._logger.error("记录 Rating 同步历史失败。")
                 return False, "Rating 同步记录保存失败，请重试。", None
-        slim['_historySaved'] = await self._record_rating_snapshot(qq, slim, 'sync')
+            slim['_historySaved'] = await self._record_rating_snapshot(qq, slim, 'sync')
         if self.db is not None and slim['profileConfigurations']['available']:
             try:
                 await asyncio.to_thread(archive_configuration_resources, Path(self.db.db_path).parent, slim['profileConfigurations'])
@@ -1037,20 +1062,30 @@ class ScoreService:
             await self._sync(qq) if attempt is None else await self._sync(qq, attempt=attempt)
         )
         if not ok:
-            binding = await self._binding(qq)
-            if self.db is not None and binding and not await self._score_storage_ready(qq, binding):
-                message = self._sync_required_message(message)
-            return False, message
-        if analysis is None:
-            return True, message
-        recorded = analysis.get('_historySaved', False)
+            return False, await self._update_error(qq, message)
+        return True, self._update_text(analysis) if analysis is not None else message
+
+    async def _update_error(self, qq, message):
+        binding = await self._binding(qq)
+        if (
+            self.db is not None
+            and binding
+            and not await self._score_storage_ready(qq, binding)
+        ):
+            return self._sync_required_message(message)
+        return message
+
+    def _update_text(self, analysis):
+        recorded = analysis.get("_historySaved", False)
         rating = float((analysis.get("summary") or {}).get("rating") or 0)
         chart_count = len(analysis.get("records") or [])
         suffix = "同步历史已保存。" if self.db is not None else ""
         if not recorded and self.db is not None:
             suffix += "详细历史快照未保存，请检查日志。"
-        slots = rating_mod.best20_count_label((analysis.get("meta") or {}).get("best20Count"))
-        return True, f"同步完成。{self.provider_label}有 {chart_count} 张可评级成绩，综合 Rating {rating_mod.format_total_rt(rating)}{slots}。{suffix}"
+        slots = rating_mod.best20_count_label(
+            (analysis.get("meta") or {}).get("best20Count")
+        )
+        return f"同步完成。{self.provider_label}有 {chart_count} 张可评级成绩，综合 Rating {rating_mod.format_total_rt(rating)}{slots}。{suffix}"
 
     def _records(self, analysis: dict) -> list:
         return [{**row, "title": song_alias_mod.display_name(
@@ -1436,6 +1471,9 @@ class ScoreService:
         if prefix == 'progress' and self.db is not None and (analysis.get('profileConfigurations') or {}).get('available'):
             history = await asyncio.to_thread(self.db.get_configuration_snapshots, qq, configuration_history_payload(analysis))
             analysis = {**analysis, 'configurationHistory':history}
+        return await self._render_analysis_image(qq, prefix, renderer, label, analysis)
+
+    async def _render_analysis_image(self, qq, prefix, renderer, label, analysis) -> tuple[bool, str]:
         out_dir = self._resolve_output_dir()
         safe_qq = self._safe_filename_token(qq)
         path = os.path.join(out_dir, f"{prefix}_{safe_qq}_{time.time_ns()}.png")
@@ -1479,6 +1517,22 @@ class ScoreService:
         return await self._generate_analysis_image(
             qq, "profile", render_profile_image, "玩家画像", refresh=refresh
         )
+
+    async def generate_update_image(self, qq) -> tuple[bool, str]:
+        """只同步一次，用刚获取的成绩出图，出图失败时仍告知同步结果。"""
+        ok, message, analysis = await self._sync(qq, include_unrated_overview=True)
+        if not ok:
+            return False, await self._update_error(qq, message)
+        if analysis is None:
+            return False, message
+        rendered, result = await self._render_analysis_image(
+            qq, "update", render_update_image, "更新汇总", analysis
+        )
+        if not rendered:
+            return False, (
+                message or self._update_text(analysis)
+            ) + "更新汇总图生成失败。"
+        return True, result
 
     async def generate_configuration_image(self, qq) -> tuple[bool, str]:
         return await self._generate_analysis_image(qq, 'progress', render_configuration_image, '配置评分')

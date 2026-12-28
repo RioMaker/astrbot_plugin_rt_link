@@ -29,7 +29,7 @@ COMMANDS = (
     Command("unbind", "unbind", "/rtlink unbind", "解绑当前来源，保留历史成绩"),
     Command("勋章", "medals_cmd", f"/rtlink 勋章 {MEDAL_ARGS}",
             "用 /勋章 看收藏，/勋章 #1 播放动画", accepts_args=True),
-    Command("update", "update_cmd", "/rtlink update", "立即同步当前来源的成绩"),
+    Command("update", "update_cmd", "/rtlink update", "立即同步成绩，查看评级、皇冠和本次变化汇总图"),
     Command("score", "score", "/rtlink score <曲名或ID>",
             "查单曲成绩，支持别名和难度前缀", accepts_args=True),
     Command("profile", "profile_cmd", "/rtlink profile", "使用有效缓存查看个人画像、BEST 20 和提升建议"),

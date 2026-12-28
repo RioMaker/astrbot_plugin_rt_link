@@ -95,7 +95,7 @@ else:
 PLUGIN_NAME = "rt_link"
 PLUGIN_AUTHOR = "Rio"
 PLUGIN_DESC = "太鼓达人成绩查询、AI v2 Rating 与菌菌 / Sakura 账号管理"
-PLUGIN_VERSION = "v0.23.27"
+PLUGIN_VERSION = "v0.23.28"
 
 DEFAULT_AI_QUERY_LIMIT = 2
 REGISTERED_QUERY_TOOL = "query_rtlink_registered"
@@ -546,8 +546,8 @@ class RTLinkPlugin(Star):
         yield self._image_reply(event, outcome)
 
     async def update_cmd(self, event: AstrMessageEvent):
-        _ok, result = await self.service.force_update(event.get_sender_id())
-        yield event.plain_result(result)
+        outcome = await self.service.generate_update_image(event.get_sender_id())
+        yield self._image_reply(event, outcome)
 
     async def progress_cmd(self, event: AstrMessageEvent):
         outcome = await self.service.generate_configuration_image(event.get_sender_id())

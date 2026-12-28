@@ -47,8 +47,8 @@ class FakeService:
         self.improve_calls.append((qq, target, level))
         return True, f"improve-{qq}.png"
 
-    async def force_update(self, qq):
-        return True, f"更新完成：{qq}"
+    async def generate_update_image(self, qq):
+        return True, f"update-{qq}.png"
 
     async def bind(self, qq, apikey, player_id, server, **metadata):
         self.bind_calls.append((qq, apikey, player_id, server))
@@ -177,7 +177,14 @@ async def run_dispatch_cases():
     update = mock.AstrMessageEvent(
         "10010", private=True, is_admin=False, message_str="rtlink update"
     )
-    assert await invoke(plugin, update, "update") == ["更新完成：10010"]
+    update.image_result = lambda path: ("image", path)
+    assert await invoke(plugin, update, "update") == [("image", "update-10010.png")]
+
+    async def failed_update(qq):
+        return False, "查询失败"
+
+    plugin.service.generate_update_image = failed_update
+    assert await invoke(plugin, update, "update") == ["查询失败"]
 
     bare = mock.AstrMessageEvent(
         "10007", private=False, is_admin=False, message_str="/rtlink"

@@ -12,7 +12,11 @@ from profile_data import (
     profile_overview_counts,
     profile_rating_baseline,
 )
-from profile_image import render_configuration_image, render_profile_image
+from profile_image import (
+    render_configuration_image,
+    render_profile_image,
+    render_update_image,
+)
 from rating import FAMILIES, format_total_rt
 from report_image import draw_delta_badge
 from storage import ScoreDatabase
@@ -91,6 +95,30 @@ def updated():
     changes = add_profile_rating_changes({"baseline": True, "items": []}, old, new)
     new["profileSyncChanges"] = changes
     return old, new, changes
+
+
+def test_update_and_profile_share_rating_and_overview_without_replaying_deltas(
+    tmp_path,
+):
+    _, current, changes = updated()
+    current["profileSyncedAt"] = changes["changedAt"] = "2026-12-28T06:30:00+00:00"
+    original = copy.deepcopy(current)
+    profile = render_profile_image(current, tmp_path / "profile.png")
+    update = render_update_image(current, tmp_path / "update.png")
+    header = (70, 148, 1371, 489)
+    with Image.open(profile) as full, Image.open(update) as compact:
+        assert compact.crop(header).tobytes() == full.crop(header).tobytes()
+        assert compact.height < 1000 < full.height
+    assert current == original
+
+    current["profileSyncedAt"] = "2026-12-28T06:31:00+00:00"
+    repeated = render_update_image(current, tmp_path / "repeat.png")
+    assert current["profileSyncChanges"] == original["profileSyncChanges"]
+    current["profileSyncChanges"] = {"baseline": True, "items": []}
+    empty = render_update_image(current, tmp_path / "empty.png")
+    with Image.open(repeated) as again, Image.open(empty) as expected:
+        assert again.size == expected.size
+        assert again.tobytes() == expected.tobytes()
 
 
 def test_metric_deltas_have_correct_sign_and_ignore_new_samples():
