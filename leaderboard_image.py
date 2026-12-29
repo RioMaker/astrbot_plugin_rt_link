@@ -328,9 +328,9 @@ def render_progress_leaderboard(
                 row(entry, y, i)
                 y += 42
         draw.line((62, y - 12, 1058, y - 12), fill="#283971")
-        footer = "仅 RT 上升的玩家参与排名，涨幅为 0 的玩家仍在榜上"
+        footer = "分版本累计 RT 涨跌，换版差额不计入涨幅。仅涨分玩家参与排名"
         if not historical and any(entry.pending for entry in entries):
-            footer = "可用 /rtlink update 同步 RT，同评分版本、同来源的两条记录可计算涨幅"
+            footer = "按评分版本分段累计涨幅，可用 /rtlink update 同步 RT"
         if pages > 1:
             footer += f"   ·   {page} / {pages}"
         label(560, height - 32, footer, 22, "#bfceed")
@@ -338,7 +338,7 @@ def render_progress_leaderboard(
         label(
             560,
             574,
-            "北京时间 · 按 RT 涨幅排名" if entries else "本群暂无可用的 RT 记录",
+            "分版本累计 RT 涨跌，换版差额不计入涨幅" if entries else "本群暂无可用的 RT 记录",
             23,
             MUTED,
         )

@@ -9,6 +9,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from io import BytesIO
+from itertools import groupby
+from operator import itemgetter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -237,15 +239,16 @@ class ProgressEntry:
     owner: str
     player_id: str
     nickname: str
-    start: Decimal | None
+    start: Decimal | None  # Baseline within the most recent scoring version.
     end: Decimal
     pending: Literal["sync", "comparison"] | None = None
+    prior_gain: Decimal = Decimal(0)
 
     @property
     def gain(self):
         if self.start is None:
             return None
-        return round(self.end - self.start, TOTAL_RT_DIGITS) or Decimal(0)
+        return round(self.prior_gain + self.end - self.start, TOTAL_RT_DIGITS) or Decimal(0)
 
     @property
     def ranked(self):
@@ -256,6 +259,26 @@ class ProgressEntry:
         return self.start is None and self.pending is None
 
 
+def _version_bounds(rows, start_at):
+    """Pick one comparable feed in a continuous version, newest observations first."""
+    by_feed = {}
+    for row in rows:
+        if row["score_source"]:
+            by_feed.setdefault(row["score_source"], []).append(row)
+    comparable = [
+        points for points in by_feed.values()
+        if len(points) > 1 and points[0]["captured_at"] >= start_at
+    ]
+    if not comparable:
+        return None
+    # A temporary fallback to another feed does not erase confirmed progress.
+    points = max(
+        comparable,
+        key=lambda series: (series[0]["score_source"] == "kinoko", series[0]["captured_at"]),
+    )
+    return Decimal(str(points[-1]["rating"])), Decimal(str(points[0]["rating"]))
+
+
 def _progress(rows, start_at, *, historical):
     rated = [
         row for row in rows
@@ -264,51 +287,42 @@ def _progress(rows, start_at, *, historical):
     if not rated:
         return None
 
-    # Preserve the last reading for display. Only compare the most recent
-    # continuous scoring version, using observations with a known feed.
-    known = []
-    version = None
-    for row in reversed(rated):
-        if not row["algorithm"]:
-            continue
-        row_version = (row["algorithm"], row["catalog"], row["catalog_schema"])
-        if version is None:
-            version = row_version
-        elif row_version != version:
-            break
-        if row["score_source"]:
-            known.append(row)
+    # Keep version runs separate even when a rollback restores an earlier version.
+    versions = groupby(
+        (row for row in reversed(rated) if row["algorithm"]),
+        key=itemgetter("algorithm", "catalog", "catalog_schema"),
+    )
+    _, current = next(versions, (None, ()))
+    known = [row for row in current if row["score_source"]]
     last_reading = rated[-1]
+    last = known[0] if known else last_reading
+    latest = Decimal(str(last["rating"]))
+    bounds = _version_bounds(known, start_at)
+    prior_gain = Decimal(0)
+    for _, segment in versions:
+        pair = _version_bounds(segment, start_at)
+        if pair is not None:
+            before, after = pair
+            prior_gain += after - before
+            # One new reading establishes a baseline without erasing older gains.
+            if bounds is None:
+                bounds = latest, latest
+
+    if bounds is not None:
+        return (*bounds, None, prior_gain)
+
     if (
         not known
-        or (not historical and known[0]["algorithm"] != RATING_ALGORITHM_VERSION)
-        or known[0]["captured_at"] < start_at <= last_reading["captured_at"]
+        or (not historical and last["algorithm"] != RATING_ALGORITHM_VERSION)
+        or last["captured_at"] < start_at <= last_reading["captured_at"]
     ):
         return None, Decimal(str(last_reading["rating"])), "sync"
 
-    last = known[0]
-    latest = Decimal(str(last["rating"]))
     if last["captured_at"] < start_at:
         return latest, latest, None
     if len(rated) == 1:
         return None, latest, None
-
-    # A temporary fallback to another feed does not erase confirmed progress.
-    by_feed = {}
-    for row in known:
-        by_feed.setdefault(row["score_source"], []).append(row)
-
-    comparable = {
-        feed: points for feed, points in by_feed.items()
-        if len(points) > 1 and points[0]["captured_at"] >= start_at
-    }
-    if not comparable:
-        return None, latest, "comparison"
-    feed = max(comparable, key=lambda name: (name == "kinoko", comparable[name][0]["captured_at"]))
-    points = comparable[feed]
-    before = Decimal(str(points[-1]["rating"]))
-    after = Decimal(str(points[0]["rating"]))
-    return (before, after, None) if round(after - before, TOTAL_RT_DIGITS) >= 0 else None
+    return None, latest, "comparison"
 
 
 def _rank_progress(db, bindings, members, server, start, end, default_server, *, historical=False):
@@ -329,7 +343,9 @@ def _rank_progress(db, bindings, members, server, start, end, default_server, *,
         )
         period = _progress(snapshots, start_at, historical=historical)
         if period:
-            rows.append(ProgressEntry(owner, player_id, nickname or player_id, *period))
+            entry = ProgressEntry(owner, player_id, nickname or player_id, *period)
+            if entry.gain is None or entry.gain >= 0:
+                rows.append(entry)
     rows.sort(
         key=lambda entry: (
             entry.gain is None, -(entry.gain or 0), entry.pending == "sync",

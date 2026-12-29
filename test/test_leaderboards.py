@@ -40,7 +40,7 @@ TARGET = "qq-adapter:GroupMessage:123456789"
 
 def _snapshot(
     db, owner, player, when, rating, *, server="cn", feed="kinoko", version="test",
-    algorithm=RATING_ALGORITHM_VERSION,
+    algorithm=RATING_ALGORITHM_VERSION, schema=2,
 ):
     db.save_rating_sync(
         owner,
@@ -50,12 +50,12 @@ def _snapshot(
             "summary": {"rating": rating},
             "profileSyncedAt": when.astimezone(timezone.utc).isoformat(timespec="seconds"),
         },
-        (algorithm, version, 2),
+        (algorithm, version, schema),
     )
 
 
 @pytest.mark.parametrize("period", ("day", "week", "month"))
-def test_weighted_rt_board_keeps_players_visible_through_formula_change(tmp_path, period):
+def test_board_adds_confirmed_gains_before_and_after_formula_change(tmp_path, period):
     start, _ = boards.progress_window(period, END)
     old = "taiko-signal-rhythm-v2-r2-constant-cap-envelope-v1"
     bindings = {"qq": {"player_id": "1234"}, "duplicate": {"player_id": "1234"}}
@@ -72,18 +72,111 @@ def test_weighted_rt_board_keeps_players_visible_through_formula_change(tmp_path
         assert (entry.end, entry.gain, entry.pending) == (10, None, "sync")
         _snapshot(db, "qq", "1234", start, 10.5, algorithm=old)
         entry = current()
-        assert (entry.end, entry.gain, entry.pending) == (Decimal("10.5"), None, "sync")
+        assert (entry.end, entry.gain, entry.pending) == (Decimal("10.5"), Decimal("0.5"), None)
 
         _snapshot(db, "duplicate", "1234", start, 11, algorithm=old)
         _snapshot(db, "qq", "1234", END - timedelta(hours=1), 9.0)
         entry = current()
-        assert (entry.end, entry.gain, entry.pending) == (9, None, "comparison")
+        assert (entry.end, entry.gain, entry.pending) == (9, Decimal("0.5"), None)
 
         _snapshot(db, "qq", "1234", END, 9.00025)
         history = db.get_rating_sync_history("qq", "1234", "cn")["items"]
         assert [point["delta"] for point in history] == [0.00025, None, 0.5, None]
         entry = current()
-        assert entry.ranked and (entry.start, entry.gain) == (9, Decimal("0.00025"))
+        assert entry.ranked and (entry.start, entry.gain) == (9, Decimal("0.50025"))
+
+
+def test_monday_update_keeps_last_weeks_gain_only_in_month_and_last_week(tmp_path):
+    monday = datetime(2026, 12, 28, tzinfo=BEIJING)
+    tuesday = monday + timedelta(days=1)
+    with closing(ScoreDatabase(tmp_path / "monday.db")) as db:
+        def gain(period, at, *, previous=False):
+            schedule = boards.LeaderboardSchedule.from_config({
+                "target": TARGET, "period": period,
+                "period_mode": "previous" if previous else "current",
+            })
+            start, end = schedule.send_window(at)
+            (row,) = boards._rank_progress(
+                db, {"111": {"player_id": "123"}}, {"111": "玩家"}, "cn",
+                start, min(end, at + timedelta(seconds=1)), "cn", historical=at >= end,
+            )
+            return row.gain
+
+        _snapshot(db, "111", "123", monday - timedelta(days=2), 8, algorithm="old")
+        _snapshot(db, "111", "123", monday - timedelta(days=1), 8.2, algorithm="old")
+        _snapshot(db, "111", "123", monday, 7.8)
+        _snapshot(db, "111", "123", tuesday, 7.85)
+
+        assert gain("week", monday, previous=True) == gain("month", monday) == Decimal("0.2")
+        assert gain("day", monday) is gain("week", monday) is None
+        assert gain("month", tuesday) == Decimal("0.25")
+        assert gain("day", tuesday) == gain("week", tuesday) == Decimal("0.05")
+
+
+@pytest.mark.parametrize("period", ("day", "week", "month"))
+@pytest.mark.parametrize("historical", (False, True))
+def test_version_segments_do_not_bridge_reversions_or_cross_periods(tmp_path, period, historical):
+    start, end = boards.progress_window(period, END)
+    second = timedelta(seconds=1)
+    with closing(ScoreDatabase(tmp_path / "segments.db")) as db:
+        def point(at, rating, **kwargs):
+            _snapshot(db, "111", "123", at, rating, **kwargs)
+
+        # Only the last pre-period reading is a baseline. Each return to
+        # an earlier catalog, schema or formula starts a separate segment.
+        point(start - 2 * second, 4)
+        point(start - second, 8)
+        point(start, 8.2)  # +0.20
+        point(start + second, 10, version="next")
+        point(start + 2 * second, 9.9, version="next")  # -0.10
+        point(start + 3 * second, 7, schema=3)
+        point(start + 4 * second, 7.05, schema=3)  # +0.05
+        point(start + 5 * second, 6)
+        point(start + 6 * second, 6.04)  # +0.04
+        point(start + 7 * second, 10, algorithm="temporary")
+        point(start + 8 * second, 9)
+        point(start + 9 * second, 9.00025)  # +0.00025
+        point(end, 11)
+
+        (entry,) = boards._rank_progress(
+            db, {"111": {"player_id": "123"}}, {"111": "玩家"}, "cn",
+            start, end if historical else CUTOFF, "cn", historical=historical,
+        )
+        assert (entry.end, entry.gain) == (Decimal("9.00025"), Decimal("0.19025"))
+
+
+def test_version_progress_picks_one_feed_per_segment_and_ranks_by_total(tmp_path):
+    members = {owner: owner for owner in ("111", "222", "333", "444", "555")}
+    bindings = {owner: {"player_id": owner} for owner in members}
+    with closing(ScoreDatabase(tmp_path / "feeds.db")) as db:
+        def point(owner, offset, rating, **kwargs):
+            _snapshot(db, owner, owner, START + timedelta(seconds=offset), rating, **kwargs)
+
+        # Prefer kinoko over a larger hiroba gain, then fall back in the new segment.
+        point("111", -1, 8, algorithm="old")
+        point("111", 0, 6, algorithm="old", feed="hiroba")
+        point("111", 1, 8.2, algorithm="old")
+        point("111", 2, 7, algorithm="old", feed="hiroba")
+        point("111", 3, 10, feed="hiroba")
+        point("111", 4, 10.05, feed="hiroba")
+        point("111", 5, 11)
+        point("222", 0, 7)
+        point("222", 1, 7.24)
+        # Version jumps alone cannot produce a gain. Net losses stay hidden.
+        point("333", 0, 5, algorithm="old")
+        point("333", 1, 9)
+        for owner, last in (("444", 9.2), ("555", 9.1)):
+            point(owner, 0, 5, algorithm="old")
+            point(owner, 1, 4.8, algorithm="old")
+            point(owner, 2, 9)
+            point(owner, 3, last)
+
+        entries = boards._rank_progress(db, bindings, members, "cn", START, CUTOFF, "cn")
+        assert [(row.owner, row.gain, row.pending) for row in entries] == [
+            ("111", Decimal("0.25"), None), ("222", Decimal("0.24"), None),
+            ("444", Decimal(0), None), ("333", None, "comparison"),
+        ]
+        assert entries[0].end == Decimal("10.05")
 
 
 @pytest.mark.parametrize(("period", "instant", "start", "end"), [
